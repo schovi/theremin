@@ -1,0 +1,18 @@
+node_modules
+dist
+dist-ssr
+coverage
+*.local
+.DS_Store
+.vite
+.eslintcache
+
+# Playwright
+/test-results/
+/playwright-report/
+/blob-report/
+/.playwright/
+
+# Fetched at install time by scripts/fetch-assets.mjs (see README).
+/public/models/
+/public/mediapipe-wasm/

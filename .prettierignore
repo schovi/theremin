@@ -1,0 +1,7 @@
+dist
+coverage
+public/models
+public/mediapipe-wasm
+playwright-report
+test-results
+package-lock.json

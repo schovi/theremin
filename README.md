@@ -1,0 +1,394 @@
+# Virtual Theremin
+
+A browser-based augmented theremin. Point your camera at yourself, raise both hands, and play
+a real theremin in the air — one hand controls pitch, the other controls volume.
+
+Everything runs on-device: camera frames are processed locally by MediaPipe's hand landmarker
+and never leave the browser. There is no server, no upload, and no microphone access.
+
+---
+
+## Quick start
+
+```bash
+npm install       # also fetches the MediaPipe WASM runtime + hand model into public/
+npm run dev       # http://localhost:5173
+```
+
+Open the page, press **Enable camera**, place the instrument, then press **Start instrument**.
+Audio only begins after that explicit gesture, as required by browser autoplay policies.
+
+### All commands
+
+| Command | What it does |
+| --- | --- |
+| `npm install` | Installs dependencies and runs `scripts/fetch-assets.mjs` |
+| `npm run assets` | Re-fetches the MediaPipe WASM runtime and `hand_landmarker.task` |
+| `npm run dev` | Vite dev server on port 5173 |
+| `npm run build` | Type-checks the project, then produces a production build in `dist/` |
+| `npm run preview` | Serves `dist/` on port 4173 |
+| `npm run typecheck` | `tsc -b` across the app and tooling projects |
+| `npm run lint` | ESLint (typescript-eslint, type-aware) |
+| `npm run format` / `format:check` | Prettier |
+| `npm test` | Vitest unit suite |
+| `npm run test:e2e` | Playwright smoke suite (builds + previews automatically) |
+| `npm run test:e2e:install` | One-time `playwright install chromium` |
+| `npm run verify` | typecheck → lint → unit → build → e2e |
+
+### Serving over HTTPS for phone testing
+
+`getUserMedia` requires a secure context. `localhost` counts as secure; a phone on your LAN
+does not. Use a tunnel (`cloudflared`, `ngrok`) or run Vite with a locally trusted certificate.
+
+---
+
+## Assets and privacy
+
+`scripts/fetch-assets.mjs` runs on `postinstall` and populates two gitignored directories:
+
+- `public/mediapipe-wasm/` — copied out of the installed `@mediapipe/tasks-vision` package.
+  No network access needed.
+- `public/models/hand_landmarker.task` — downloaded once (~7.8 MB) from Google's model
+  storage.
+
+Both are then served from the app's own origin, so the running application makes **no
+third-party requests at all**. If the download fails, `npm install` still succeeds; the app
+surfaces a recoverable "model could not be loaded" error with a retry, and `npm run assets`
+retries the fetch. Two build-time overrides exist for operators who host the assets
+elsewhere:
+
+```
+VITE_MEDIAPIPE_WASM_BASE=https://example.com/wasm/
+VITE_HAND_MODEL_URL=https://example.com/hand_landmarker.task
+```
+
+The app requests **camera only** — never the microphone — and holds exactly one
+`MediaStream` at a time, stopping every track before acquiring a new one.
+
+---
+
+## Capability tiers
+
+The app uses progressive enhancement with capability detection (never browser sniffing).
+
+### Tier 1 — camera-overlay mode (required, always available)
+
+The mandatory and fully-supported mode. A live `<video>` fills the stage; a transparent
+WebGL canvas renders the theremin on top with a perspective camera. The instrument is not
+anchored to a reconstructed room — it is composited into the camera view, and you place it
+yourself.
+
+You can move it, scale it, yaw/tilt it, and reset it. Placement, calibration and every
+setting persist in `localStorage`.
+
+### Tier 2 — spatial AR (optional, lazily loaded)
+
+When `navigator.xr` reports `immersive-ar`, an **Enter AR** control appears. It requests a
+session with `hit-test`, `anchors`, `local-floor`, `dom-overlay` and `depth-sensing` as
+*optional* features, falling back through progressively smaller feature sets, then to none.
+A reticle follows detected surfaces and a tap places the instrument, anchored via `XRAnchor`
+when the runtime provides one.
+
+**Hand tracking is deliberately not attempted inside an XR session.** MediaPipe needs raw
+camera frames, which `immersive-ar` does not expose without the WebXR raw-camera-access
+module. `supportsRawCameraAccessDuringXr()` detects that, and the app never presents a
+non-playable AR session as the main experience — camera-overlay mode remains the instrument.
+
+See [Known limitations](#known-limitations) for exactly what was and was not verified.
+
+---
+
+## How it works
+
+### Coordinate pipeline
+
+The single hardest correctness problem in this app is getting a landmark from MediaPipe's
+image space to the same space as a projected 3D antenna. There is exactly one implementation
+of that chain, in `src/camera/videoCoordinates.ts`, and nothing else is allowed to mirror or
+rescale coordinates ad hoc:
+
+```
+MediaPipe normalized image coordinates   x,y in [0,1] of the raw frame
+  -> rotation-corrected frame coordinates      device/sensor orientation
+  -> displayed video coordinates               object-fit: cover crop + mirroring
+  -> normalized screen coordinates             isotropic, origin centre, +y up
+  -> theremin interaction coordinates          same space as projected antennas
+```
+
+**Screen space** is isotropic: `y` spans `[-0.5, +0.5]` and `x` spans `[-aspect/2, +aspect/2]`,
+so a distance means the same number of on-screen pixels whether it is horizontal or vertical.
+
+The scene camera is set up so that the world XY plane at `z = 0` *is* screen space
+(`CAMERA_DISTANCE = 0.5 / tan(fov/2)`, giving exactly 1.0 world unit of visible height).
+Antenna anchors are projected with `Object3D.project(camera)` and converted through
+`ndcToScreen`, so interaction distances automatically respect the theremin's placement,
+scale and rotation.
+
+Mirroring is applied *after* the crop, in display space, which is where the user actually
+sees it. Rear cameras are never mirrored. Every stage is a pure function and is unit tested,
+including round-trips and the isotropy property.
+
+### Hand identity
+
+MediaPipe emits an unordered list per frame with no persistent identity, and its handedness
+label is frequently wrong on a mirrored preview. `HandIdentityTracker` therefore:
+
+1. converts landmarks into screen space,
+2. matches detections to existing tracks by *predicted* position (last position + velocity),
+   solving the 2×2 assignment exactly, with handedness as a weak tie-break only,
+3. smooths each control point with a One Euro filter,
+4. coasts an unmatched track for 700 ms before retiring it.
+
+`ThereminController` then assigns roles by **proximity to the antennas**, exactly like a real
+instrument: whichever hand is nearer the vertical pitch antenna is the pitch hand. That is
+immune to mirroring confusion. The assignment is sticky, so pitch and volume never trade
+places when the hands cross or one blinks out. A **Swap hands** control forces the opposite
+assignment.
+
+### Smoothing, grace and fades
+
+Control points are filtered with a **One Euro filter** (velocity-aware: heavy filtering when
+the hand is still, light filtering when it moves fast). The smoothing slider maps to the
+filter's cutoff; the default favours immediacy over visual perfection.
+
+When a hand disappears:
+
+| Phase | Duration | Behaviour |
+| --- | --- | --- |
+| Hold | 160 ms | The last control value is held exactly |
+| Fade | 260 ms | The control's envelope ramps to zero |
+| Silent | — | Output is zero; the stored value is kept so a returning hand resumes smoothly |
+
+Losing the **volume** hand fades the output to silence, as specified. Losing the **pitch**
+hand also fades the output out — an instrument with no pitch control should not drone — but
+the frequency itself is *frozen*, never jumped, so there is no audible pitch glitch. Re-
+acquiring a hand ramps the envelope back up over ~90 ms rather than snapping.
+
+### Audio
+
+```
+oscillator bank -> timbre mix -> low-pass filter -> amplitude gain
+  -> compressor/limiter -> analyser -> master gain -> destination
+```
+
+- A custom `PeriodicWave` (strong fundamental, soft 2nd/3rd partials, a whisper of the 5th),
+  a slightly detuned triangle for thickness, and a quiet sine an octave down for body.
+- Optional vibrato LFO on the oscillators' `detune`.
+- Low-pass cutoff tracks the fundamental so the timbre stays consistent across the range.
+- Oscillators start once and never stop while the instrument is active; all articulation is
+  gain, so there are no restart clicks.
+- Every parameter change uses `setTargetAtTime` or a short ramp — nothing is assigned raw
+  per frame.
+- Pitch is mapped exponentially: `f = min * (max/min) ** normalized`, default 110–1760 Hz.
+- Volume uses a squared perceptual curve, a hard `MAX_OUTPUT_GAIN` ceiling, and a soft-knee
+  limiter.
+- The `AudioContext` is created only from the **Start instrument** gesture and is suspended
+  whenever the page is hidden.
+
+### Performance
+
+- Rendering runs on `requestAnimationFrame` at display refresh rate.
+- Inference runs independently. Where `MediaStreamTrackProcessor` exists (Chromium), a
+  **Web Worker** pulls `VideoFrame`s straight off the track and runs the landmarker there —
+  the main thread does zero per-frame tracking work. Elsewhere the app falls back to
+  `requestVideoFrameCallback` (or `requestAnimationFrame`) on the main thread, throttled so
+  inference never runs once per rendered frame.
+- Target is 20–30 inference updates per second. The budget **adapts**: sustained overruns
+  drop the rate (down to 10 Hz), headroom raises it back.
+- Capture resolution is user-selectable (360/480/720) and is the first thing to lower under
+  load, before visual quality.
+- Worker results cross the boundary as one flat `Float32Array` and are decoded into a
+  preallocated pool, so no per-frame garbage is produced.
+- Vectors, geometries and materials are reused throughout; the render path allocates nothing.
+- No shadows, no environment maps, no post-processing.
+- WebXR and diagnostics code are behind dynamic imports.
+
+Turn on the **Diagnostics** panel (hidden by default) for render FPS, inference FPS,
+inference duration, camera resolution, hand count, capability tier, inference mode, target
+inference Hz, audio latency and dropped frames.
+
+---
+
+## Architecture
+
+```
+src/
+  app/
+    App.ts                  orchestrator: owns every subsystem, the render loop, lifecycle
+    AppStateMachine.ts      explicit 11-state machine with a legal-transition table
+    settings.ts             settings schema, sanitisation, observable localStorage store
+    testHooks.ts            deterministic landmark injection for end-to-end tests
+  camera/
+    CameraController.ts     getUserMedia, facing modes, device switching, interruptions
+    videoCoordinates.ts     the canonical coordinate pipeline (pure functions)
+  tracking/
+    HandTracker.ts          worker / main-thread inference scheduling and budget adaptation
+    handTracker.worker.ts   worker entry: VideoFrame -> landmarks
+    handTrackerProtocol.ts  worker message contract
+    handLandmarkerSetup.ts  shared MediaPipe construction (GPU with CPU fallback)
+    handFrameCodec.ts       compact zero-allocation wire format
+    HandIdentityTracker.ts  stable identity + smoothing -> TrackedHand
+    LandmarkSmoother.ts     One Euro filter
+    syntheticHands.ts       generated landmark sequences for tests
+    types.ts                shared vocabulary and coordinate-space documentation
+  scene/
+    ThereminScene.ts        renderer/scene/camera, screen-space camera convention
+    ThereminModel.ts        procedural geometry: body, pitch antenna, volume loop
+    InteractionZones.ts     influence rings, hand markers, hand -> antenna connectors
+    LandmarkOverlay.ts      debug hand skeleton
+    SpatialPlacement.ts     placement maths (pure) + pointer/pinch/wheel gestures
+  audio/
+    ThereminAudioEngine.ts  Web Audio graph and parameter automation
+    pitchMapping.ts         exponential pitch mapping, note naming
+    volumeMapping.ts        perceptual volume curve, output ceiling
+  interaction/
+    ThereminController.ts   role assignment, distances, hold/fade envelopes
+    CalibrationController.ts guided calibration state machine, robust ranges
+  diagnostics/
+    PerformanceMonitor.ts   allocation-free frame accounting
+  ui/
+    UiShell.ts, dom.ts, styles.css, uiTypes.ts
+  xr/
+    WebXRCapabilities.ts    capability detection (never browser sniffing)
+    WebXRPlacement.ts       immersive-ar session, hit test, anchors
+  tests/
+    unit/                   Vitest
+    e2e/                    Playwright
+```
+
+**Concepts kept strictly separate:** camera acquisition, landmark inference, hand identity,
+coordinate conversion, signal smoothing, control mapping, audio synthesis, 3D rendering,
+WebXR placement, UI state. The UI is a pure projection of view models declared in
+`ui/uiTypes.ts`; it never reads app internals and never mutates settings directly.
+
+### State model
+
+`AppStateMachine` has one enum and a legal-transition table — there are no scattered booleans
+for "camera ready" / "model loaded" / "xr active", so impossible combinations cannot be
+represented.
+
+```
+intro → requestingCamera → loadingModel → placement → calibrating → ready ⇄ playing ⇄ noHands
+                ↓                ↓
+        permissionDenied     error
+        cameraUnsupported
+```
+
+---
+
+## Controls
+
+| Control | Effect |
+| --- | --- |
+| Start / Stop instrument | Creates or suspends the `AudioContext` |
+| Mute | Master mute, ramped so it never clicks |
+| Switch camera | Front ↔ rear, when more than one camera exists |
+| Reposition | Enters placement: drag to move, pinch/scroll to scale, two-finger twist to yaw, shift+wheel to tilt |
+| Calibrate | Guided near/far sweep for each hand |
+| Swap hands | Forces the opposite pitch/volume assignment |
+| Settings | Invert pitch, invert volume, control point (palm or index fingertip), sensitivity, smoothing, min/max frequency, master volume, vibrato, capture resolution, mirroring, landmark overlay, reduced motion, placement fine-tune |
+| Diagnostics | Toggles the performance panel |
+| Reset | Restores all defaults (two-press confirm) |
+
+### Calibration
+
+Five steps: show both hands → confirm the role assignment → sweep the pitch hand near-to-far
+→ sweep the volume hand → done. Ranges are taken from the **5th/95th percentiles** of the
+collected samples, so a hand leaving frame cannot stretch the range, and a minimum span is
+enforced. Calibration is entirely optional — the shipped defaults are playable — and can be
+repeated at any time.
+
+---
+
+## Error handling
+
+Handled explicitly, each with its own recovery affordance:
+
+- camera permission denied → dedicated state with re-grant instructions and retry
+- camera unavailable / in use by another app
+- requested facing mode unavailable → automatic retry without the constraint
+- camera stream interrupted (`ended` / `mute` on the track)
+- model download failure → recoverable error, retry without reloading
+- WebAssembly initialisation failure → GPU delegate falls back to CPU first
+- WebGL unavailable or context lost
+- WebXR unavailable → the control is simply not rendered
+- WebXR session rejected → three-step optional-feature fallback, then a warning toast; the
+  app stays in camera-overlay mode
+- audio context suspended → resumable from any later gesture
+- page backgrounded → audio suspended, inference paused, render loop stopped, settings
+  flushed; all resumed safely on return
+- orientation change and resize → geometry re-measured on the next frame
+
+`dispose()` stops every media track, closes the worker and the `AudioContext`, and disposes
+all Three.js geometries and materials.
+
+---
+
+## Testing
+
+```bash
+npm test                    # unit
+npm run test:e2e:install    # once
+npm run test:e2e            # smoke
+npm run verify              # everything
+```
+
+**Unit tests (Vitest, jsdom)** cover the pure logic: the coordinate pipeline (cover/contain
+fitting, mirroring order, rotation, round-trips, isotropy, degenerate inputs), pitch mapping
+(including that it really is exponential), volume mapping and the output ceiling, calibration
+range normalisation and outlier rejection, hand assignment and crossing/dropout identity,
+the hand-loss grace period and fade monotonicity, One Euro smoothing, settings sanitisation
+and persistence, the state machine's legal-transition table, the worker wire format, and
+audio-safe fallback states. Control behaviour is driven by **generated landmark sequences**
+(`src/tracking/syntheticHands.ts` + `src/tests/helpers/handSequences.ts`) so no camera is
+needed.
+
+**End-to-end tests (Playwright, Chromium)** run against the production build with a fake
+capture device. They verify that the app loads, the intro and privacy copy appear,
+permission-denied behaves correctly, a mocked landmark source reaches the ready state, and
+the pitch and volume readouts respond to mocked hand movement. Landmarks are injected
+through `window.__theremin`, a small namespaced hook that substitutes only the landmark
+*source* — coordinate conversion, identity, smoothing, mapping and audio all run exactly as
+in production.
+
+---
+
+## Browser requirements
+
+| Feature | Requirement |
+| --- | --- |
+| Camera | `getUserMedia` over a secure context (HTTPS or `localhost`) |
+| Rendering | WebGL or WebGL2 |
+| Inference | WebAssembly (SIMD used when available) |
+| Audio | Web Audio API |
+| Worker inference | `MediaStreamTrackProcessor` + transferable `ReadableStream` (Chromium) |
+| Spatial AR | `navigator.xr` with `immersive-ar` |
+
+Without the worker prerequisites the app runs inference on the main thread; without WebXR it
+runs in camera-overlay mode. Neither is presented as an error.
+
+---
+
+## Known limitations
+
+- **MediaPipe `z` is not room depth.** It is a hand-relative value in roughly the same scale
+  as `x`. The app treats control distances as *screen-space* distances to the projected
+  antennas and never pretends otherwise. Moving your hand directly toward the camera
+  therefore changes pitch only as much as its apparent screen position changes.
+- **Two hands maximum**, by configuration. A third detection is ignored.
+- Very bright backlighting, motion blur and low light degrade detection; the app fades to
+  silence rather than producing noise.
+- The worker inference path is Chromium-only today. Firefox has neither
+  `MediaStreamTrackProcessor` nor `requestVideoFrameCallback`, so it takes the
+  `requestAnimationFrame` fallback and will see lower inference rates.
+- Because rendering is 60 Hz and inference is 20–30 Hz, hand markers update at the inference
+  rate. No predictive extrapolation is applied, deliberately: it would add overshoot to a
+  latency-sensitive control.
+- No marker-based tracking mode (AprilTag / MindAR / AR.js) was added. It was optional and
+  secondary, and the camera-overlay mode was prioritised.
+
+---
+
+## License
+
+MIT.
