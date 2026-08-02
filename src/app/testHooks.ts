@@ -60,8 +60,11 @@ export function installTestHooks(host: TestHookHost): void {
     getReadout: () => ({ ...host.currentReadout }),
     getSettings: () => ({ ...host.settingsStore.current }),
     updateSettings: (patch) => host.settingsStore.update(patch),
-    injectLandmarks: (hands, frameWidth = DEFAULT_FRAME_WIDTH, frameHeight = DEFAULT_FRAME_HEIGHT) =>
-      host.injectInference(hands, frameWidth, frameHeight),
+    injectLandmarks: (
+      hands,
+      frameWidth = DEFAULT_FRAME_WIDTH,
+      frameHeight = DEFAULT_FRAME_HEIGHT,
+    ) => host.injectInference(hands, frameWidth, frameHeight),
     injectHands: (specs, frameWidth = DEFAULT_FRAME_WIDTH, frameHeight = DEFAULT_FRAME_HEIGHT) =>
       host.injectInference(synthesizeHands(specs), frameWidth, frameHeight),
     clearHands: (frameWidth = DEFAULT_FRAME_WIDTH, frameHeight = DEFAULT_FRAME_HEIGHT) =>

@@ -14,7 +14,11 @@
 import type { Point2, TrackedHand } from '../tracking/types';
 import { clamp01 } from '../tracking/types';
 import type { Settings } from '../app/settings';
-import { distanceToPitchNormalized, frequencyToNote, normalizedToFrequency } from '../audio/pitchMapping';
+import {
+  distanceToPitchNormalized,
+  frequencyToNote,
+  normalizedToFrequency,
+} from '../audio/pitchMapping';
 import type { NoteReading } from '../audio/pitchMapping';
 import { distanceToVolumeNormalized, normalizedToGain } from '../audio/volumeMapping';
 
@@ -25,14 +29,17 @@ export interface ControlTimings {
   holdMs: number;
   /** Then fade the control's contribution to silence over this long. */
   fadeMs: number;
-  /** Fade back in over this long when the hand returns. */
+  /**
+   * Fade back in over this long when the hand returns. Long enough that no single frame is a
+   * large jump in amplitude, short enough to feel immediate when a hand re-enters frame.
+   */
   attackMs: number;
 }
 
 export const DEFAULT_CONTROL_TIMINGS: ControlTimings = {
   holdMs: 160,
   fadeMs: 260,
-  attackMs: 90,
+  attackMs: 130,
 };
 
 export interface ControlOutput {
@@ -157,7 +164,8 @@ export class ThereminController {
     settings: Readonly<Settings>,
     nowMs: number,
   ): Readonly<ControlOutput> {
-    const dtMs = this.lastUpdateMs === 0 ? 16 : Math.min(250, Math.max(0, nowMs - this.lastUpdateMs));
+    const dtMs =
+      this.lastUpdateMs === 0 ? 16 : Math.min(250, Math.max(0, nowMs - this.lastUpdateMs));
     this.lastUpdateMs = nowMs;
 
     this.assignSlots(hands, settings);
@@ -171,8 +179,12 @@ export class ThereminController {
     const frequency = normalizedToFrequency(this.pitch.value, settings);
     // Both envelopes gate the output: with no pitch hand the instrument has no meaningful
     // note, so it fades out rather than droning on the last frequency.
+    //
+    // The envelope multiplies the *output* gain rather than the pre-curve control value, so a
+    // fade is linear in amplitude. Folding it in before the squaring curve would make the
+    // fade quartic in time when both hands are lost together — slow, then abrupt.
     const envelope = this.pitch.presence * this.volume.presence;
-    const gain = normalizedToGain(this.volume.value * envelope, settings.masterVolume);
+    const gain = normalizedToGain(this.volume.value, settings.masterVolume) * envelope;
 
     const out = this.output;
     out.frequency = frequency;

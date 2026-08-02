@@ -250,7 +250,10 @@ export function sanitizeSettings(input: unknown): Settings {
   };
 }
 
-export type SettingsListener = (settings: Readonly<Settings>, changed: ReadonlySet<keyof Settings>) => void;
+export type SettingsListener = (
+  settings: Readonly<Settings>,
+  changed: ReadonlySet<keyof Settings>,
+) => void;
 
 /** Minimal synchronous storage contract so tests can supply an in-memory implementation. */
 export interface SettingsStorage {

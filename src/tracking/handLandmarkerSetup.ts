@@ -1,17 +1,20 @@
 /**
- * Shared MediaPipe HandLandmarker construction, used identically by the worker and by the
- * main-thread fallback so the two paths cannot drift.
+ * Configuration and result helpers shared by the worker and the main-thread fallback.
  *
- * Asset resolution: the WASM runtime and the `.task` model are served from this app's own
- * origin (populated by `scripts/fetch-assets.mjs`). No third-party CDN is contacted at
- * runtime unless an operator overrides the paths through Vite env vars.
+ * This module deliberately contains **no value import of `@mediapipe/tasks-vision`** so it
+ * can be pulled into the main bundle for free; the ~140 kB runtime lives in
+ * `createHandLandmarker.ts`, which the main thread only loads if it has to run inference
+ * itself.
  */
 
-import type { HandLandmarker, HandLandmarkerResult } from '@mediapipe/tasks-vision';
+import type { HandLandmarkerResult } from '@mediapipe/tasks-vision';
 import type { Handedness } from './types';
 
 export interface LandmarkerConfig {
-  /** Absolute URL of the directory holding `vision_wasm_internal.*`. */
+  /**
+   * Directory holding `vision_wasm_internal.*`, **without** a trailing slash — MediaPipe
+   * concatenates `${base}/${file}` itself, and a double slash 404s on strict static servers.
+   */
   wasmBasePath: string;
   /** Absolute URL of `hand_landmarker.task`. */
   modelAssetPath: string;
@@ -41,56 +44,7 @@ export class LandmarkerSetupError extends Error {
   }
 }
 
-/**
- * Create a HandLandmarker in VIDEO running mode.
- *
- * Falls back from the GPU delegate to CPU automatically: some Android WebViews advertise
- * WebGL2 but fail to create the GPU inference context, and a CPU-backed instrument is far
- * better than no instrument.
- */
-export async function createHandLandmarker(config: LandmarkerConfig): Promise<HandLandmarker> {
-  // Imported dynamically so the ~140 kB tasks-vision runtime stays out of the initial bundle.
-  // On the worker path the main thread never loads it at all.
-  const { FilesetResolver, HandLandmarker: HandLandmarkerClass } = await import(
-    '@mediapipe/tasks-vision'
-  );
-
-  let fileset: Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>;
-  try {
-    fileset = await FilesetResolver.forVisionTasks(config.wasmBasePath);
-  } catch (error) {
-    throw new LandmarkerSetupError(
-      'wasm-init',
-      'The hand-tracking runtime (WebAssembly) could not be initialised.',
-      { cause: error },
-    );
-  }
-
-  const build = async (delegate: 'GPU' | 'CPU'): Promise<HandLandmarker> =>
-    HandLandmarkerClass.createFromOptions(fileset, {
-      baseOptions: { modelAssetPath: config.modelAssetPath, delegate },
-      runningMode: 'VIDEO',
-      numHands: config.numHands,
-      minHandDetectionConfidence: config.minHandDetectionConfidence,
-      minHandPresenceConfidence: config.minHandPresenceConfidence,
-      minTrackingConfidence: config.minTrackingConfidence,
-    });
-
-  try {
-    return await build(config.delegate);
-  } catch (error) {
-    if (config.delegate === 'GPU') {
-      try {
-        return await build('CPU');
-      } catch (cpuError) {
-        throw classifyCreateFailure(cpuError, config.modelAssetPath);
-      }
-    }
-    throw classifyCreateFailure(error, config.modelAssetPath);
-  }
-}
-
-function classifyCreateFailure(error: unknown, modelPath: string): LandmarkerSetupError {
+export function classifyCreateFailure(error: unknown, modelPath: string): LandmarkerSetupError {
   const text = error instanceof Error ? error.message : String(error);
   const looksLikeDownload = /fetch|network|404|not found|failed to load|http/i.test(text);
   if (looksLikeDownload) {
@@ -107,7 +61,7 @@ function classifyCreateFailure(error: unknown, modelPath: string): LandmarkerSet
   );
 }
 
-/** MediaPipe reports handedness as a localized-ish category name; normalise it. */
+/** MediaPipe reports handedness as a category name; normalise it. */
 export function readHandedness(result: HandLandmarkerResult, index: number): Handedness {
   const categories = result.handednesses[index] ?? result.handedness[index];
   const name = categories?.[0]?.categoryName ?? '';

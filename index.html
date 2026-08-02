@@ -13,6 +13,14 @@
       content="Play a theremin in the air with your hands. Camera hand tracking runs entirely on your device — no video ever leaves the browser."
     />
     <title>Virtual Theremin</title>
+    <!--
+      Inline data-URI favicon: a pitch antenna and a volume loop. Keeps the app free of
+      third-party requests and avoids a 404 on /favicon.ico.
+    -->
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Crect x='6' y='19' width='20' height='6' rx='2' fill='%232b3240'/%3E%3Crect x='22' y='5' width='2' height='15' rx='1' fill='%23ffb057'/%3E%3Ccircle cx='23' cy='5' r='2' fill='%23ffb057'/%3E%3Cellipse cx='9' cy='15' rx='5' ry='2.6' fill='none' stroke='%2357d6ff' stroke-width='1.8'/%3E%3C/svg%3E"
+    />
     <!-- Inline so the page is dark before the bundle (and its stylesheet) arrives. -->
     <style>
       html,

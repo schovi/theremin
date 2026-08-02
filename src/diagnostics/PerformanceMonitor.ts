@@ -38,7 +38,7 @@ export class RateCounter {
   }
 
   /** Zero the rate when nothing has ticked for a while (e.g. tracking stopped). */
-  decay(nowMs: number, idleMs = 1500): void {
+  decay(nowMs: number, idleMs = 2000): void {
     if (this.lastTick !== 0 && nowMs - this.lastTick > idleMs) {
       this.smoothedInterval = 0;
       this.lastTick = 0;

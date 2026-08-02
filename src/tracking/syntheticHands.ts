@@ -81,8 +81,6 @@ export function synthesizeHand(options: SyntheticHandOptions): HandLandmarkSampl
 }
 
 /** Convenience for the common "two hands at these positions" case. */
-export function synthesizeHands(
-  specs: readonly SyntheticHandOptions[],
-): HandLandmarkSample[] {
+export function synthesizeHands(specs: readonly SyntheticHandOptions[]): HandLandmarkSample[] {
   return specs.map((spec) => synthesizeHand(spec));
 }

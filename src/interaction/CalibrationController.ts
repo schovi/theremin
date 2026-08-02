@@ -55,7 +55,13 @@ export const CALIBRATION_STEPS: readonly CalibrationStepDefinition[] = [
     collects: 'volume',
     requiredSamples: 45,
   },
-  { id: 'done', title: 'Calibrated', instruction: 'Ranges saved.', collects: null, requiredSamples: 0 },
+  {
+    id: 'done',
+    title: 'Calibrated',
+    instruction: 'Ranges saved.',
+    collects: null,
+    requiredSamples: 0,
+  },
 ];
 
 export interface CalibrationResult {
@@ -209,7 +215,9 @@ export class CalibrationController {
     const step = this.currentStep;
     const samples = this.samplesForStep(step);
     const progress =
-      step.requiredSamples > 0 ? Math.min(1, samples / step.requiredSamples) : this.staticProgress(step);
+      step.requiredSamples > 0
+        ? Math.min(1, samples / step.requiredSamples)
+        : this.staticProgress(step);
     return {
       step,
       index: this.stepIndex,

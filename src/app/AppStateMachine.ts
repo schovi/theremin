@@ -58,13 +58,7 @@ type Transitions = Readonly<Record<AppState, readonly AppState[]>>;
  */
 const TRANSITIONS: Transitions = {
   intro: ['requestingCamera', 'error', 'cameraUnsupported'],
-  requestingCamera: [
-    'loadingModel',
-    'permissionDenied',
-    'cameraUnsupported',
-    'error',
-    'intro',
-  ],
+  requestingCamera: ['loadingModel', 'permissionDenied', 'cameraUnsupported', 'error', 'intro'],
   loadingModel: ['placement', 'ready', 'error', 'intro'],
   placement: ['ready', 'calibrating', 'error', 'intro', 'noHands'],
   calibrating: ['ready', 'placement', 'error', 'intro', 'noHands'],

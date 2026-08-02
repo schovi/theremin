@@ -98,7 +98,8 @@ const clamp = (value: number, min: number, max: number): number =>
   value < min ? min : value > max ? max : value;
 
 const div = (cls: string, ...kids: ElChild[]): HTMLDivElement => el('div', { class: cls }, ...kids);
-const sp = (cls: string, ...kids: ElChild[]): HTMLSpanElement => el('span', { class: cls }, ...kids);
+const sp = (cls: string, ...kids: ElChild[]): HTMLSpanElement =>
+  el('span', { class: cls }, ...kids);
 const unit = (text: string): HTMLSpanElement => sp('unit', text);
 
 function setText(node: HTMLElement, text: string): void {
@@ -213,8 +214,8 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
   };
 
   // --- stage -----------------------------------------------------------------
-  const hidden = { 'aria-hidden': 'true' };
-  const video = el('video', { class: 'stage__video', testid: 'camera-video', attrs: hidden });
+  const ariaHidden = { 'aria-hidden': 'true' };
+  const video = el('video', { class: 'stage__video', testid: 'camera-video', attrs: ariaHidden });
   video.autoplay = true;
   video.muted = true;
   video.playsInline = true;
@@ -222,11 +223,15 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
   for (const flag of ['autoplay', 'muted', 'playsinline', 'webkit-playsinline']) {
     video.setAttribute(flag, '');
   }
-  const canvas = el('canvas', { class: 'stage__canvas', testid: 'scene-canvas', attrs: hidden });
+  const canvas = el('canvas', {
+    class: 'stage__canvas',
+    testid: 'scene-canvas',
+    attrs: ariaHidden,
+  });
   const stage = el('div', { class: 'stage', testid: 'stage' }, video, canvas);
 
   // --- readout ---------------------------------------------------------------
-  const noteEl = el('span', { class: 'readout__note', testid: 'note-name', text: '--' });
+  const noteEl = el('span', { class: 'readout__note', testid: 'note-name', text: '—' });
   const centsEl = el('span', { class: 'readout__cents', testid: 'note-cents', text: '0' });
   const tuner = div('tuner', el('i', { class: 'tuner__needle' }));
   const freqEl = el('span', { class: 'readout__hz', testid: 'frequency-value', text: '0.0' });
@@ -249,7 +254,12 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
     div('readout__top', noteEl, div('readout__tune', centsEl, unit('cents'), tuner)),
     div('readout__row', freqEl, unit('Hz')),
     div('readout__row readout__row--meter', meter, volumeEl, unit('%')),
-    div('readout__pills', pitchPill, volumePill, sp('pill pill--count', handCountEl, unit('hands'))),
+    div(
+      'readout__pills',
+      pitchPill,
+      volumePill,
+      sp('pill pill--count', handCountEl, unit('hands')),
+    ),
   );
 
   // --- diagnostics -----------------------------------------------------------
@@ -317,8 +327,8 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
   );
 
   // --- placement hint (non-blocking: it must never cover the stage) ----------
-  const placementDone = makeButton('placement-done', 'Done', null, 'btn--primary');
-  const placementReset = makeButton('placement-reset', 'Reset', null);
+  const placementDone = makeButton('confirm-placement', 'Done', null, 'btn--primary');
+  const placementReset = makeButton('reset-placement', 'Reset', null);
   const hintBar = el(
     'div',
     { class: 'hint surface', attrs: { role: 'status' } },
@@ -451,7 +461,7 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
   const loadingPanel = el(
     'div',
     { class: 'panel__section', testid: 'loading-panel' },
-    el('div', { class: 'spinner', attrs: hidden }),
+    el('div', { class: 'spinner', attrs: ariaHidden }),
   );
   const permissionPanel = el(
     'div',
@@ -476,7 +486,15 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
       testid: 'state-panel',
       attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'state-title' },
     },
-    div('panel surface', stateTitle, stateBody, introPanel, loadingPanel, permissionPanel, errorPanel),
+    div(
+      'panel surface',
+      stateTitle,
+      stateBody,
+      introPanel,
+      loadingPanel,
+      permissionPanel,
+      errorPanel,
+    ),
   );
 
   const chrome = div(
@@ -539,14 +557,24 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
   };
 
   const bindSetting = (field: RangeField, key: SettingKey<number>, fmt = asFixed2): void =>
-    bindRange(field, fmt, (next) => next[key], (value) => callbacks.onSettingChange(key, value));
+    bindRange(
+      field,
+      fmt,
+      (next) => next[key],
+      (value) => callbacks.onSettingChange(key, value),
+    );
 
   const bindPlacement = (field: RangeField, key: keyof PlacementSettings, fmt = asFixed2): void =>
-    bindRange(field, fmt, (next) => next.placement[key], (value) => {
-      const patch: Partial<PlacementSettings> = {};
-      patch[key] = value;
-      callbacks.onPlacementChange(patch);
-    });
+    bindRange(
+      field,
+      fmt,
+      (next) => next.placement[key],
+      (value) => {
+        const patch: Partial<PlacementSettings> = {};
+        patch[key] = value;
+        callbacks.onPlacementChange(patch);
+      },
+    );
 
   // Number inputs commit on `change`, not `input`, so half-typed values are never applied.
   const bindNumber = (field: Field, key: SettingKey<number>): void => {
@@ -598,7 +626,8 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
   bindSegment(
     fCapture,
     (next) => String(next.captureHeight),
-    (value) => callbacks.onSettingChange('captureHeight', Number(value) as Settings['captureHeight']),
+    (value) =>
+      callbacks.onSettingChange('captureHeight', Number(value) as Settings['captureHeight']),
   );
 
   // --- wiring ----------------------------------------------------------------

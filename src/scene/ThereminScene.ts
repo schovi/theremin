@@ -13,6 +13,7 @@
  */
 
 import * as THREE from 'three';
+import { DEFAULT_PLACEMENT } from '../app/settings';
 import type { PlacementSettings } from '../app/settings';
 import type { Point2 } from '../tracking/types';
 import { clamp } from '../tracking/types';
@@ -35,6 +36,11 @@ export const CAMERA_DISTANCE = 0.5 / Math.tan(THREE.MathUtils.degToRad(CAMERA_FO
 const CAMERA_NEAR = 0.01;
 const CAMERA_FAR = 50;
 const DEFAULT_ASPECT = 16 / 9;
+
+/** Measured width of the procedural model, in the 1.0-unit-tall screen space. */
+const MODEL_WIDTH_UNITS = 0.65;
+/** Fraction of the viewport width the instrument may occupy before it is scaled down. */
+const MODEL_WIDTH_FRACTION = 0.8;
 const MAX_PIXEL_RATIO = 2;
 /** A tab that was backgrounded can hand back a huge delta; animations must not jump. */
 const MAX_FRAME_DELTA = 0.1;
@@ -78,6 +84,9 @@ export class ThereminScene {
   private reducedMotion: boolean;
 
   private aspectRatio = DEFAULT_ASPECT;
+
+  /** Last placement requested by the app, before the viewport fit factor is applied. */
+  private placement: PlacementSettings = { ...DEFAULT_PLACEMENT };
 
   private hands: readonly HandVisual[] = EMPTY_HANDS;
 
@@ -130,6 +139,25 @@ export class ThereminScene {
     this.scene.add(this.overlay.object3D);
   }
 
+  /**
+   * Keep the whole instrument on screen in portrait.
+   *
+   * The model is authored roughly `MODEL_WIDTH_UNITS` wide in a viewport that is exactly 1.0
+   * screen unit tall, so on a narrow phone (aspect ~0.46) it would overflow horizontally
+   * before the user has touched anything. This multiplies the user's placement scale by a
+   * viewport-derived fit factor, leaving landscape untouched.
+   */
+  private fitScaleForAspect(): number {
+    const usable = this.aspectRatio * MODEL_WIDTH_FRACTION;
+    return Math.min(1, usable / MODEL_WIDTH_UNITS);
+  }
+
+  private reapplyPlacement(): void {
+    const p = clampPlacement(this.placement);
+    applyPlacementToObject(this.root, p);
+    this.root.scale.multiplyScalar(this.fitScaleForAspect());
+  }
+
   resize(cssWidth: number, cssHeight: number, devicePixelRatio: number): void {
     const width = Math.max(1, Math.floor(cssWidth));
     const height = Math.max(1, Math.floor(cssHeight));
@@ -144,6 +172,7 @@ export class ThereminScene {
     this.aspectRatio = width / height;
     this.camera.aspect = this.aspectRatio;
     this.syncCameraMatrices();
+    this.reapplyPlacement();
   }
 
   get aspect(): number {
@@ -151,7 +180,8 @@ export class ThereminScene {
   }
 
   setPlacement(p: PlacementSettings): void {
-    applyPlacementToObject(this.root, clampPlacement(p));
+    this.placement = { ...p };
+    this.reapplyPlacement();
   }
 
   setReducedMotion(v: boolean): void {

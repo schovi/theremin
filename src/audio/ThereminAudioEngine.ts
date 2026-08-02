@@ -182,7 +182,9 @@ export class ThereminAudioEngine {
 
   private buildGraph(ctx: AudioContext): void {
     const now = ctx.currentTime;
-    const wave = ctx.createPeriodicWave(PARTIAL_REAL, PARTIAL_IMAG, { disableNormalization: false });
+    const wave = ctx.createPeriodicWave(PARTIAL_REAL, PARTIAL_IMAG, {
+      disableNormalization: false,
+    });
 
     this.mainOsc = ctx.createOscillator();
     this.mainOsc.setPeriodicWave(wave);
@@ -237,7 +239,10 @@ export class ThereminAudioEngine {
     this.vibratoOsc.type = 'sine';
     this.vibratoOsc.frequency.setValueAtTime(this.options.vibratoRate, now);
     this.vibratoDepth = ctx.createGain();
-    this.vibratoDepth.gain.setValueAtTime(this.vibratoEnabled ? this.options.vibratoDepthCents : 0, now);
+    this.vibratoDepth.gain.setValueAtTime(
+      this.vibratoEnabled ? this.options.vibratoDepthCents : 0,
+      now,
+    );
 
     this.mainOsc.connect(this.mainMix).connect(this.timbreBus);
     this.detuneOsc.connect(this.detuneMix).connect(this.timbreBus);

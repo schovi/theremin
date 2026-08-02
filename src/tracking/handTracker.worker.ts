@@ -9,16 +9,17 @@
  *
  * It is only usable where `MediaStreamTrackProcessor` and transferable `ReadableStream`s
  * exist (Chromium today). `HandTracker` detects that and falls back to a throttled
- * main-thread loop elsewhere; both paths share `handLandmarkerSetup.ts`.
+ * main-thread loop elsewhere; both paths share the same landmarker construction.
+ *
+ * This must be a **classic** worker, not a module worker: MediaPipe's WASM loader is a
+ * classic script whose top-level `var ModuleFactory` only becomes a global when it is run
+ * through `importScripts`. Loaded as an ES module it stays module-scoped and the runtime
+ * fails with "ModuleFactory not set". `vite.config.ts` therefore builds workers as IIFE.
  */
 
 import type { HandLandmarker } from '@mediapipe/tasks-vision';
-import {
-  createHandLandmarker,
-  LandmarkerSetupError,
-  readHandedness,
-  readHandednessScore,
-} from './handLandmarkerSetup';
+import { createHandLandmarker } from './createHandLandmarker';
+import { LandmarkerSetupError, readHandedness, readHandednessScore } from './handLandmarkerSetup';
 import type { LandmarkerConfig } from './handLandmarkerSetup';
 import { FRAME_BUFFER_LENGTH, MAX_HANDS, encodeHand } from './handFrameCodec';
 import type { WorkerInbound, WorkerOutbound } from './handTrackerProtocol';

@@ -1,6 +1,15 @@
 import { defineConfig, devices } from '@playwright/test';
 
 /**
+ * Normally Playwright uses the Chromium build it manages itself (`npm run test:e2e:install`).
+ * Sandboxes and CI images that ship their own browser can point at it instead, without
+ * editing this file:
+ *
+ *   PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/chrome npm run test:e2e
+ */
+const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE;
+
+/**
  * End-to-end smoke tests run against the production build served by `vite preview`,
  * so the tests exercise the same bundle that ships.
  *
@@ -32,9 +41,12 @@ export default defineConfig({
             '--use-fake-ui-for-media-stream',
             '--use-fake-device-for-media-stream',
             '--autoplay-policy=no-user-gesture-required',
+            // Headless Chromium has no GPU; SwiftShader gives the WebGL context the scene needs.
             '--enable-unsafe-swiftshader',
-            '--use-gl=swiftshader',
+            '--use-gl=angle',
+            '--use-angle=swiftshader',
           ],
+          ...(executablePath ? { executablePath } : {}),
         },
         permissions: ['camera'],
       },

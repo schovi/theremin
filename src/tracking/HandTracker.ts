@@ -21,11 +21,11 @@ import type { AppErrorInfo } from '../app/AppStateMachine';
 import {
   DEFAULT_LANDMARKER_TUNING,
   LandmarkerSetupError,
-  createHandLandmarker,
   readHandedness,
   readHandednessScore,
 } from './handLandmarkerSetup';
 import type { LandmarkerConfig } from './handLandmarkerSetup';
+import HandTrackerWorker from './handTracker.worker?worker';
 import { MAX_HANDS, createSamplePool, decodeHands } from './handFrameCodec';
 import type { WorkerInbound, WorkerOutbound } from './handTrackerProtocol';
 import type { HandLandmarkSample, InferenceResult } from './types';
@@ -72,10 +72,11 @@ function resolveAssetUrl(relative: string, override: string | undefined): string
 }
 
 export function defaultWasmBasePath(): string {
+  // No trailing slash: MediaPipe builds `${base}/${file}` itself.
   return resolveAssetUrl(
-    'mediapipe-wasm/',
+    'mediapipe-wasm',
     import.meta.env?.VITE_MEDIAPIPE_WASM_BASE as string | undefined,
-  );
+  ).replace(/\/+$/, '');
 }
 
 export function defaultModelPath(): string {
@@ -92,6 +93,24 @@ export function supportsWorkerFramePath(): boolean {
     typeof (globalThis as { MediaStreamTrackProcessor?: unknown }).MediaStreamTrackProcessor ===
       'function'
   );
+}
+
+/**
+ * Whether the worker path is worth attempting at all.
+ *
+ * Vite serves workers as ES modules during development regardless of `worker.format`
+ * (`workerType = isBuild ? ... : "module"`), and MediaPipe's WASM loader only publishes its
+ * `ModuleFactory` global through `importScripts`, which a module worker does not have. So in
+ * dev the worker always fails — after spending several seconds downloading the model. Skip
+ * it and go straight to the main thread; `npm run preview` exercises the real worker path.
+ *
+ * `?forceWorker` overrides this if you want to watch it fail.
+ */
+export function shouldAttemptWorker(): boolean {
+  if (!supportsWorkerFramePath()) return false;
+  if (!import.meta.env?.DEV) return true;
+  const search = globalThis.location?.search ?? '';
+  return new URLSearchParams(search).has('forceWorker');
 }
 
 interface TrackProcessorCtor {
@@ -204,7 +223,7 @@ export class HandTracker {
   async initialize(): Promise<void> {
     if (this.initialized || this.disposed) return;
 
-    if (this.preferWorker && supportsWorkerFramePath()) {
+    if (this.preferWorker && shouldAttemptWorker()) {
       const ok = await this.initializeWorker();
       if (ok) {
         this.initialized = true;
@@ -215,6 +234,8 @@ export class HandTracker {
     }
 
     try {
+      // Only the fallback path pays for the MediaPipe runtime on the main thread.
+      const { createHandLandmarker } = await import('./createHandLandmarker');
       this.landmarker = await createHandLandmarker(this.config);
       this.initialized = true;
       this.setMode('main-thread');
@@ -228,7 +249,12 @@ export class HandTracker {
     const failure = error instanceof LandmarkerSetupError ? error.failure : 'unknown';
     const message = error instanceof Error ? error.message : String(error);
     this.events.onError({
-      kind: failure === 'model-download' ? 'model-download' : failure === 'wasm-init' ? 'wasm-init' : 'unknown',
+      kind:
+        failure === 'model-download'
+          ? 'model-download'
+          : failure === 'wasm-init'
+            ? 'wasm-init'
+            : 'unknown',
       message,
       recoverable: true,
       cause: error,
@@ -238,10 +264,7 @@ export class HandTracker {
   private async initializeWorker(): Promise<boolean> {
     let worker: Worker;
     try {
-      worker = new Worker(new URL('./handTracker.worker.ts', import.meta.url), {
-        type: 'module',
-        name: 'hand-tracker',
-      });
+      worker = new HandTrackerWorker();
     } catch (error) {
       console.warn('[tracking] worker construction failed; using the main thread', error);
       return false;
@@ -324,6 +347,7 @@ export class HandTracker {
     if (this.disposed || this.currentMode !== 'worker') return;
     this.teardownWorker();
     try {
+      const { createHandLandmarker } = await import('./createHandLandmarker');
       this.landmarker = await createHandLandmarker(this.config);
       this.setMode('main-thread');
       if (this.video) this.startMainThreadLoop();
@@ -500,7 +524,9 @@ export class HandTracker {
    */
   private adaptBudget(inferenceMs: number, now: number): void {
     this.averageInferenceMs =
-      this.averageInferenceMs === 0 ? inferenceMs : this.averageInferenceMs * 0.9 + inferenceMs * 0.1;
+      this.averageInferenceMs === 0
+        ? inferenceMs
+        : this.averageInferenceMs * 0.9 + inferenceMs * 0.1;
     if (now < this.adaptCooldownUntil) return;
 
     const interval = 1000 / this.targetHzValue;

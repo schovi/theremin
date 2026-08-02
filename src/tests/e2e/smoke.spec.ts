@@ -79,18 +79,42 @@ async function reachReadyState(page: Page): Promise<void> {
 
 test.describe('Virtual Theremin', () => {
   test('loads and explains what it does before touching the camera', async ({ page }) => {
+    // Count getUserMedia calls so "no camera until you opt in" is actually verified rather
+    // than assumed.
+    await page.addInitScript(() => {
+      const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      (window as { __gumCalls?: number }).__gumCalls = 0;
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        configurable: true,
+        value: (constraints: MediaStreamConstraints) => {
+          const counter = window as { __gumCalls?: number; __gumAudio?: boolean };
+          counter.__gumCalls = (counter.__gumCalls ?? 0) + 1;
+          counter.__gumAudio = Boolean(constraints.audio);
+          return original(constraints);
+        },
+      });
+    });
+
     await gotoApp(page);
 
+    await expect(page.getByTestId('state-title')).toContainText(/theremin/i);
+
     const intro = page.getByTestId('intro-panel');
-    await expect(intro).toContainText(/theremin/i);
     // The privacy promise is a product requirement, not decoration.
     await expect(intro).toContainText(/never leaves this device|processed locally/i);
     await expect(intro).toContainText(/microphone/i);
     await expect(page.getByTestId('enable-camera')).toBeEnabled();
 
-    // Nothing should have requested the camera yet.
-    const requested = await page.evaluate(() => (window as { __camRequested?: boolean }).__camRequested === true);
-    expect(requested).toBe(false);
+    expect(await page.evaluate(() => (window as { __gumCalls?: number }).__gumCalls)).toBe(0);
+
+    await page.getByTestId('enable-camera').click();
+    await expect
+      .poll(() => page.evaluate(() => (window as { __gumCalls?: number }).__gumCalls ?? 0), {
+        timeout: 15_000,
+      })
+      .toBeGreaterThan(0);
+    // The instrument makes sound but must never ask to listen.
+    expect(await page.evaluate(() => (window as { __gumAudio?: boolean }).__gumAudio)).toBe(false);
   });
 
   test('shows a recovery path when camera permission is denied', async ({ page }) => {
@@ -130,9 +154,7 @@ test.describe('Virtual Theremin', () => {
       .poll(() => page.evaluate(() => window.__theremin?.getReadout().handCount), { timeout: 5000 })
       .toBe(2);
     await expect(page.getByTestId('hand-count')).toContainText('2');
-    await expect
-      .poll(() => page.evaluate(() => window.__theremin?.getState()))
-      .toBe('ready');
+    await expect.poll(() => page.evaluate(() => window.__theremin?.getState())).toBe('ready');
   });
 
   test('pitch readout responds to the pitch hand approaching the antenna', async ({ page }) => {
@@ -203,9 +225,13 @@ test.describe('Virtual Theremin', () => {
     await expect(panel).toBeVisible();
 
     await expect
-      .poll(async () => Number.parseFloat((await page.getByTestId('diag-render-fps').textContent()) ?? '0'), {
-        timeout: 10_000,
-      })
+      .poll(
+        async () =>
+          Number.parseFloat((await page.getByTestId('diag-render-fps').textContent()) ?? '0'),
+        {
+          timeout: 10_000,
+        },
+      )
       .toBeGreaterThan(1);
     await expect(page.getByTestId('diag-tier')).toContainText(/camera/i);
     await expect(page.getByTestId('diag-resolution')).toContainText('640');
@@ -231,7 +257,9 @@ test.describe('Virtual Theremin', () => {
     await gotoApp(page);
     await reachReadyState(page);
 
-    await page.evaluate(() => window.__theremin?.updateSettings({ minFrequency: 220, sensitivity: 2 }));
+    await page.evaluate(() =>
+      window.__theremin?.updateSettings({ minFrequency: 220, sensitivity: 2 }),
+    );
     // Give the debounced write time to land.
     await page.waitForTimeout(500);
     await page.reload();

@@ -1,7 +1,7 @@
 /**
  * Visual language for the two control fields.
  *
- * Each antenna gets a translucent influence disc whose radius is the calibrated `far`
+ * Each antenna gets a soft influence field whose radius is the calibrated `far`
  * distance, a dark contrast ring on that edge (so the shape survives a bright camera image
  * behind it) and a thin ring at the calibrated `near` distance. Every visible hand gets a
  * marker and, when its role matches a control, a connector line back to that antenna.
@@ -38,7 +38,7 @@ const RING_SEGMENTS = 96;
 const RING_THICKNESS = 0.006;
 const MIN_RADIUS = 0.012;
 
-const FILL_OPACITY = 0.12;
+const FILL_OPACITY = 0.34;
 const NEAR_OPACITY = 0.55;
 const CONTRAST_OPACITY = 0.25;
 const LINE_OPACITY = 0.7;
@@ -84,6 +84,45 @@ function ringGeometry(radius: number, thickness: number): THREE.RingGeometry {
   return new THREE.RingGeometry(inner, radius + thickness / 2, RING_SEGMENTS);
 }
 
+/**
+ * A unit disc whose alpha falls off from the centre to the rim.
+ *
+ * A flat translucent disc of radius `far` covers most of a phone screen and washes the camera
+ * image out. A gradient reads as "this is the antenna's field" while leaving the picture
+ * legible, and it still costs a single draw call: the falloff lives in an RGBA vertex-colour
+ * attribute rather than a shader, and `material.color` tints it per control.
+ */
+function radialFalloffDisc(segments: number): THREE.BufferGeometry {
+  const geometry = new THREE.BufferGeometry();
+  const vertexCount = segments + 2;
+  const positions = new Float32Array(vertexCount * 3);
+  const colors = new Float32Array(vertexCount * 4);
+  const indices: number[] = [];
+
+  // Centre vertex: opaque (scaled by material.opacity), white so the tint is exact.
+  colors[0] = 1;
+  colors[1] = 1;
+  colors[2] = 1;
+  colors[3] = 1;
+
+  for (let i = 0; i <= segments; i += 1) {
+    const angle = (i / segments) * TAU;
+    const v = i + 1;
+    positions[v * 3] = Math.cos(angle);
+    positions[v * 3 + 1] = Math.sin(angle);
+    colors[v * 4] = 1;
+    colors[v * 4 + 1] = 1;
+    colors[v * 4 + 2] = 1;
+    colors[v * 4 + 3] = 0;
+    if (i < segments) indices.push(0, v, v + 1);
+  }
+
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 4));
+  geometry.setIndex(indices);
+  return geometry;
+}
+
 /** The three meshes that make up one control's influence zone. */
 class ControlZone {
   readonly group = new THREE.Group();
@@ -100,10 +139,9 @@ class ControlZone {
 
   /** `discGeometry` is a shared unit disc owned by the parent and must not be disposed here. */
   constructor(discGeometry: THREE.BufferGeometry, color: number) {
-    this.fill = new THREE.Mesh(
-      discGeometry,
-      overlayMaterial(color, FILL_OPACITY, THREE.AdditiveBlending),
-    );
+    const fillMaterial = overlayMaterial(color, FILL_OPACITY, THREE.NormalBlending);
+    fillMaterial.vertexColors = true;
+    this.fill = new THREE.Mesh(discGeometry, fillMaterial);
     this.fill.renderOrder = ORDER_FILL;
 
     this.contrast = new THREE.Mesh(
@@ -161,7 +199,7 @@ class ControlZone {
 export class InteractionZones {
   readonly object3D: THREE.Group;
 
-  private readonly discGeometry: THREE.RingGeometry;
+  private readonly discGeometry: THREE.BufferGeometry;
 
   private readonly markerGeometry: THREE.RingGeometry;
 
@@ -191,7 +229,7 @@ export class InteractionZones {
 
     // A unit disc: uniform scaling is exact for a filled circle, so this one geometry serves
     // both zones at any radius.
-    this.discGeometry = new THREE.RingGeometry(0, 1, RING_SEGMENTS);
+    this.discGeometry = radialFalloffDisc(RING_SEGMENTS);
     this.markerGeometry = new THREE.RingGeometry(0.62, 1, 48);
 
     this.pitchZone = new ControlZone(this.discGeometry, PITCH_COLOR);

@@ -18,13 +18,7 @@
 import type { VideoCoordinateMapper } from '../camera/videoCoordinates';
 import { Vector3Smoother } from './LandmarkSmoother';
 import type { OneEuroConfig } from './LandmarkSmoother';
-import type {
-  HandLandmarkSample,
-  Handedness,
-  Point2,
-  TrackedHand,
-  Vector3,
-} from './types';
+import type { HandLandmarkSample, Handedness, Point2, TrackedHand, Vector3 } from './types';
 import { LANDMARK, PALM_LANDMARKS, createVector3 } from './types';
 
 export interface HandIdentityOptions {
@@ -97,6 +91,15 @@ class Track {
   /** Index of the detection this track consumed on the current frame, -1 when unmatched. */
   sourceIndex = -1;
 
+  /**
+   * Last *raw* observed palm position. Matching predicts from this rather than from the
+   * smoothed estimate: the filter deliberately lags, and during a hand crossing that lag is
+   * enough for the nearest-neighbour test to pick the wrong detection.
+   */
+  private rawX = 0;
+
+  private rawY = 0;
+
   constructor(id: string) {
     this.id = id;
     this.output = {
@@ -122,11 +125,11 @@ class Track {
     this.wrist.setConfig(config);
   }
 
-  /** Where we expect this hand to be at `timeMs`, given its last smoothed velocity. */
+  /** Where we expect this hand to be at `timeMs`, given its last measurement and velocity. */
   predict(timeMs: number, out: Point2): Point2 {
     const dt = Math.min(0.25, Math.max(0, (timeMs - this.timestamp) / 1000));
-    out.x = this.palm.value.x + this.palm.velocity.x * dt;
-    out.y = this.palm.value.y + this.palm.velocity.y * dt;
+    out.x = this.rawX + this.palm.velocity.x * dt;
+    out.y = this.rawY + this.palm.velocity.y * dt;
     return out;
   }
 
@@ -176,6 +179,8 @@ class Track {
       );
       this.wrist.update(observation.wrist.x, observation.wrist.y, observation.wrist.z, t);
     }
+    this.rawX = observation.palm.x;
+    this.rawY = observation.palm.y;
     this.handedness = observation.handedness;
     this.confidence = observation.confidence;
     this.lastSeen = timeMs;
@@ -339,11 +344,7 @@ export class HandIdentityTracker {
     out.z = mapper.toScreenDepth(landmark.z);
   }
 
-  private readPalm(
-    sample: HandLandmarkSample,
-    mapper: VideoCoordinateMapper,
-    out: Vector3,
-  ): void {
+  private readPalm(sample: HandLandmarkSample, mapper: VideoCoordinateMapper, out: Vector3): void {
     let sx = 0;
     let sy = 0;
     let sz = 0;

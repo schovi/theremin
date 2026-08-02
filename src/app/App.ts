@@ -554,7 +554,10 @@ export class App implements TestHookHost {
 
   // ---------------------------------------------------------------- settings
 
-  private onSettingsChanged(settings: Readonly<Settings>, changed: ReadonlySet<keyof Settings>): void {
+  private onSettingsChanged(
+    settings: Readonly<Settings>,
+    changed: ReadonlySet<keyof Settings>,
+  ): void {
     this.ui.setSettings(settings);
 
     if (changed.has('smoothing')) this.applySmoothing(settings.smoothing);

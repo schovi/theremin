@@ -20,20 +20,20 @@ Audio only begins after that explicit gesture, as required by browser autoplay p
 
 ### All commands
 
-| Command | What it does |
-| --- | --- |
-| `npm install` | Installs dependencies and runs `scripts/fetch-assets.mjs` |
-| `npm run assets` | Re-fetches the MediaPipe WASM runtime and `hand_landmarker.task` |
-| `npm run dev` | Vite dev server on port 5173 |
-| `npm run build` | Type-checks the project, then produces a production build in `dist/` |
-| `npm run preview` | Serves `dist/` on port 4173 |
-| `npm run typecheck` | `tsc -b` across the app and tooling projects |
-| `npm run lint` | ESLint (typescript-eslint, type-aware) |
-| `npm run format` / `format:check` | Prettier |
-| `npm test` | Vitest unit suite |
-| `npm run test:e2e` | Playwright smoke suite (builds + previews automatically) |
-| `npm run test:e2e:install` | One-time `playwright install chromium` |
-| `npm run verify` | typecheck → lint → unit → build → e2e |
+| Command                           | What it does                                                         |
+| --------------------------------- | -------------------------------------------------------------------- |
+| `npm install`                     | Installs dependencies and runs `scripts/fetch-assets.mjs`            |
+| `npm run assets`                  | Re-fetches the MediaPipe WASM runtime and `hand_landmarker.task`     |
+| `npm run dev`                     | Vite dev server on port 5173                                         |
+| `npm run build`                   | Type-checks the project, then produces a production build in `dist/` |
+| `npm run preview`                 | Serves `dist/` on port 4173                                          |
+| `npm run typecheck`               | `tsc -b` across the app and tooling projects                         |
+| `npm run lint`                    | ESLint (typescript-eslint, type-aware)                               |
+| `npm run format` / `format:check` | Prettier                                                             |
+| `npm test`                        | Vitest unit suite                                                    |
+| `npm run test:e2e`                | Playwright smoke suite (builds + previews automatically)             |
+| `npm run test:e2e:install`        | One-time `playwright install chromium`                               |
+| `npm run verify`                  | typecheck → lint → unit → build → e2e                                |
 
 ### Serving over HTTPS for phone testing
 
@@ -85,7 +85,7 @@ setting persist in `localStorage`.
 
 When `navigator.xr` reports `immersive-ar`, an **Enter AR** control appears. It requests a
 session with `hit-test`, `anchors`, `local-floor`, `dom-overlay` and `depth-sensing` as
-*optional* features, falling back through progressively smaller feature sets, then to none.
+_optional_ features, falling back through progressively smaller feature sets, then to none.
 A reticle follows detected surfaces and a tap places the instrument, anchored via `XRAnchor`
 when the runtime provides one.
 
@@ -118,13 +118,13 @@ MediaPipe normalized image coordinates   x,y in [0,1] of the raw frame
 **Screen space** is isotropic: `y` spans `[-0.5, +0.5]` and `x` spans `[-aspect/2, +aspect/2]`,
 so a distance means the same number of on-screen pixels whether it is horizontal or vertical.
 
-The scene camera is set up so that the world XY plane at `z = 0` *is* screen space
+The scene camera is set up so that the world XY plane at `z = 0` _is_ screen space
 (`CAMERA_DISTANCE = 0.5 / tan(fov/2)`, giving exactly 1.0 world unit of visible height).
 Antenna anchors are projected with `Object3D.project(camera)` and converted through
 `ndcToScreen`, so interaction distances automatically respect the theremin's placement,
 scale and rotation.
 
-Mirroring is applied *after* the crop, in display space, which is where the user actually
+Mirroring is applied _after_ the crop, in display space, which is where the user actually
 sees it. Rear cameras are never mirrored. Every stage is a pure function and is unit tested,
 including round-trips and the isotropy property.
 
@@ -134,8 +134,10 @@ MediaPipe emits an unordered list per frame with no persistent identity, and its
 label is frequently wrong on a mirrored preview. `HandIdentityTracker` therefore:
 
 1. converts landmarks into screen space,
-2. matches detections to existing tracks by *predicted* position (last position + velocity),
-   solving the 2×2 assignment exactly, with handedness as a weak tie-break only,
+2. matches detections to existing tracks by _predicted_ position — the last raw measurement
+   plus velocity, deliberately not the filtered estimate, because the filter's lag is enough
+   to mismatch two hands mid-crossing — solving the 2×2 assignment exactly, with handedness
+   as a weak tie-break only,
 3. smooths each control point with a One Euro filter,
 4. coasts an unmatched track for 700 ms before retiring it.
 
@@ -153,15 +155,15 @@ filter's cutoff; the default favours immediacy over visual perfection.
 
 When a hand disappears:
 
-| Phase | Duration | Behaviour |
-| --- | --- | --- |
-| Hold | 160 ms | The last control value is held exactly |
-| Fade | 260 ms | The control's envelope ramps to zero |
-| Silent | — | Output is zero; the stored value is kept so a returning hand resumes smoothly |
+| Phase  | Duration | Behaviour                                                                     |
+| ------ | -------- | ----------------------------------------------------------------------------- |
+| Hold   | 160 ms   | The last control value is held exactly                                        |
+| Fade   | 260 ms   | The control's envelope ramps to zero                                          |
+| Silent | —        | Output is zero; the stored value is kept so a returning hand resumes smoothly |
 
 Losing the **volume** hand fades the output to silence, as specified. Losing the **pitch**
 hand also fades the output out — an instrument with no pitch control should not drone — but
-the frequency itself is *frozen*, never jumped, so there is no audible pitch glitch. Re-
+the frequency itself is _frozen_, never jumped, so there is no audible pitch glitch. Re-
 acquiring a hand ramps the envelope back up over ~90 ms rather than snapping.
 
 ### Audio
@@ -201,11 +203,36 @@ oscillator bank -> timbre mix -> low-pass filter -> amplitude gain
   preallocated pool, so no per-frame garbage is produced.
 - Vectors, geometries and materials are reused throughout; the render path allocates nothing.
 - No shadows, no environment maps, no post-processing.
-- WebXR and diagnostics code are behind dynamic imports.
+- Three.js, the MediaPipe runtime and the WebXR code are all behind dynamic imports, so the
+  intro screen — the only thing on screen before the user opts in to the camera — paints
+  without waiting on any of them.
 
 Turn on the **Diagnostics** panel (hidden by default) for render FPS, inference FPS,
 inference duration, camera resolution, hand count, capability tier, inference mode, target
 inference Hz, audio latency and dropped frames.
+
+Initial download for the intro screen, gzipped:
+
+| Chunk                                  | Gzipped | When it loads                                    |
+| -------------------------------------- | ------- | ------------------------------------------------ |
+| `index` + CSS                          | ~32 kB  | immediately                                      |
+| `three`                                | ~130 kB | while the intro is on screen                     |
+| `ThereminScene` + `SpatialPlacement`   | ~6 kB   | with Three.js                                    |
+| `mediapipe`                            | ~44 kB  | worker only, or main thread on the fallback path |
+| `WebXRCapabilities` / `WebXRPlacement` | ~4 kB   | only where `immersive-ar` exists                 |
+
+#### The worker is production-only, by necessity
+
+MediaPipe's WASM loader is a classic script that publishes its `ModuleFactory` as a global
+via `importScripts`. A **module** worker has no `importScripts`, so the global never appears
+and the runtime refuses to start with `ModuleFactory not set`. The production build therefore
+emits classic (IIFE) workers (`worker.format` in `vite.config.ts`).
+
+Vite's dev server always serves workers as ES modules — `workerType = isBuild ? … : "module"`
+is hard-coded — so the worker path cannot work under `npm run dev`. Rather than spend several
+seconds downloading the model into a worker that is guaranteed to fail, `shouldAttemptWorker()`
+skips straight to the main-thread path in dev. Use `npm run preview` to exercise the real
+worker path, or `?forceWorker` to watch it fail.
 
 ---
 
@@ -278,17 +305,17 @@ intro → requestingCamera → loadingModel → placement → calibrating → re
 
 ## Controls
 
-| Control | Effect |
-| --- | --- |
-| Start / Stop instrument | Creates or suspends the `AudioContext` |
-| Mute | Master mute, ramped so it never clicks |
-| Switch camera | Front ↔ rear, when more than one camera exists |
-| Reposition | Enters placement: drag to move, pinch/scroll to scale, two-finger twist to yaw, shift+wheel to tilt |
-| Calibrate | Guided near/far sweep for each hand |
-| Swap hands | Forces the opposite pitch/volume assignment |
-| Settings | Invert pitch, invert volume, control point (palm or index fingertip), sensitivity, smoothing, min/max frequency, master volume, vibrato, capture resolution, mirroring, landmark overlay, reduced motion, placement fine-tune |
-| Diagnostics | Toggles the performance panel |
-| Reset | Restores all defaults (two-press confirm) |
+| Control                 | Effect                                                                                                                                                                                                                        |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Start / Stop instrument | Creates or suspends the `AudioContext`                                                                                                                                                                                        |
+| Mute                    | Master mute, ramped so it never clicks                                                                                                                                                                                        |
+| Switch camera           | Front ↔ rear, when more than one camera exists                                                                                                                                                                                |
+| Reposition              | Enters placement: drag to move, pinch/scroll to scale, two-finger twist to yaw, shift+wheel to tilt                                                                                                                           |
+| Calibrate               | Guided near/far sweep for each hand                                                                                                                                                                                           |
+| Swap hands              | Forces the opposite pitch/volume assignment                                                                                                                                                                                   |
+| Settings                | Invert pitch, invert volume, control point (palm or index fingertip), sensitivity, smoothing, min/max frequency, master volume, vibrato, capture resolution, mirroring, landmark overlay, reduced motion, placement fine-tune |
+| Diagnostics             | Toggles the performance panel                                                                                                                                                                                                 |
+| Reset                   | Restores all defaults (two-press confirm)                                                                                                                                                                                     |
 
 ### Calibration
 
@@ -348,21 +375,60 @@ capture device. They verify that the app loads, the intro and privacy copy appea
 permission-denied behaves correctly, a mocked landmark source reaches the ready state, and
 the pitch and volume readouts respond to mocked hand movement. Landmarks are injected
 through `window.__theremin`, a small namespaced hook that substitutes only the landmark
-*source* — coordinate conversion, identity, smoothing, mapping and audio all run exactly as
+_source_ — coordinate conversion, identity, smoothing, mapping and audio all run exactly as
 in production.
+
+Loading the app with `?mock=1` skips MediaPipe entirely and accepts injected frames. This is
+what the e2e suite uses; it is also handy for working on the scene, the mapping or the UI
+without a camera pointed at you.
+
+If your environment ships its own Chromium instead of Playwright's managed build:
+
+```bash
+PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/chrome npm run test:e2e
+```
+
+### What was actually verified
+
+Everything below was run in this repository, not assumed:
+
+| Check                                        | Result                                                                                                                  |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `npm run typecheck` (3 TS projects, strict)  | clean                                                                                                                   |
+| `npm run lint`                               | clean                                                                                                                   |
+| `npm run format:check`                       | clean                                                                                                                   |
+| `npm test`                                   | 11 files, 157 tests, 624 assertion sites, all passing                                                                   |
+| `npm run build`                              | succeeds                                                                                                                |
+| `npm run test:e2e`                           | 9 tests, all passing                                                                                                    |
+| Real MediaPipe pipeline, production build    | model loads, classic worker starts, `MediaStreamTrackProcessor` frames flow, inference returns results (`mode: worker`) |
+| Real MediaPipe pipeline, dev server          | model loads, `mode: main-thread` via `requestVideoFrameCallback`                                                        |
+| Zero console errors and zero failed requests | confirmed in both                                                                                                       |
+
+Tested in **headless Chromium 1194 on Linux with SwiftShader** (software WebGL). Under
+software rendering the numbers are not representative — the first inference took ~13 s to
+warm the graph and steady-state inference ~800 ms, against 5–15 ms on real GPU hardware — but
+they confirm the whole chain runs. The performance targets in the brief (30+ visual FPS,
+20+ hand updates/second) were **not** measured on a real phone or a GPU-backed desktop; no
+such device was available.
+
+**Hand _detection_ was not exercised against real hands.** The fake capture device renders a
+synthetic test pattern containing no hands, so the landmarker correctly returns zero
+detections. Everything downstream of the landmarker — coordinate conversion, identity,
+smoothing, mapping, audio, visuals — is covered by the unit and e2e suites using generated
+landmark sequences.
 
 ---
 
 ## Browser requirements
 
-| Feature | Requirement |
-| --- | --- |
-| Camera | `getUserMedia` over a secure context (HTTPS or `localhost`) |
-| Rendering | WebGL or WebGL2 |
-| Inference | WebAssembly (SIMD used when available) |
-| Audio | Web Audio API |
+| Feature          | Requirement                                                            |
+| ---------------- | ---------------------------------------------------------------------- |
+| Camera           | `getUserMedia` over a secure context (HTTPS or `localhost`)            |
+| Rendering        | WebGL or WebGL2                                                        |
+| Inference        | WebAssembly (SIMD used when available)                                 |
+| Audio            | Web Audio API                                                          |
 | Worker inference | `MediaStreamTrackProcessor` + transferable `ReadableStream` (Chromium) |
-| Spatial AR | `navigator.xr` with `immersive-ar` |
+| Spatial AR       | `navigator.xr` with `immersive-ar`                                     |
 
 Without the worker prerequisites the app runs inference on the main thread; without WebXR it
 runs in camera-overlay mode. Neither is presented as an error.
@@ -372,7 +438,7 @@ runs in camera-overlay mode. Neither is presented as an error.
 ## Known limitations
 
 - **MediaPipe `z` is not room depth.** It is a hand-relative value in roughly the same scale
-  as `x`. The app treats control distances as *screen-space* distances to the projected
+  as `x`. The app treats control distances as _screen-space_ distances to the projected
   antennas and never pretends otherwise. Moving your hand directly toward the camera
   therefore changes pitch only as much as its apparent screen position changes.
 - **Two hands maximum**, by configuration. A third detection is ignored.
@@ -386,6 +452,17 @@ runs in camera-overlay mode. Neither is presented as an error.
   latency-sensitive control.
 - No marker-based tracking mode (AprilTag / MindAR / AR.js) was added. It was optional and
   secondary, and the camera-overlay mode was prioritised.
+- **Spatial AR is implemented but unverified.** There is no WebXR device in headless
+  Chromium, so `requestSession`, the optional-feature fallback ladder, hit testing, the
+  reticle, anchor creation and per-frame anchor pose tracking have never been executed
+  against a real runtime. The code is defensive — every WebXR call is wrapped, failures
+  report a typed error and return to camera-overlay mode — but treat the feature as untested.
+  `AR_WORLD_SCALE` in particular is a reasoned guess that needs eyeballing against real
+  furniture.
+- MediaPipe logs `Using NORM_RECT without IMAGE_DIMENSIONS…` for non-square input. It comes
+  from inside the library and is not actionable from the host application.
+- `frequencyToNote` at an exact quarter-tone rounds up: 440 × 2^(0.5/12) reads as `A#4` at
+  −50 cents rather than `A4` at +50. Both describe the same pitch.
 
 ---
 

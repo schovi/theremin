@@ -48,9 +48,7 @@ export class CameraError extends Error {
 
 function toCameraError(error: unknown, requestedFacing: FacingMode): CameraError {
   const name =
-    typeof error === 'object' && error !== null && 'name' in error
-      ? String(error.name)
-      : '';
+    typeof error === 'object' && error !== null && 'name' in error ? String(error.name) : '';
   const detail = error instanceof Error ? error.message : String(error);
 
   switch (name) {
@@ -191,7 +189,8 @@ export class CameraController {
     if (!isSecureContextForCamera()) {
       throw new CameraError({
         kind: 'camera-unavailable',
-        message: 'Camera access requires a secure context. Open the app over HTTPS or on localhost.',
+        message:
+          'Camera access requires a secure context. Open the app over HTTPS or on localhost.',
         recoverable: false,
       });
     }

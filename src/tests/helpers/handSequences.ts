@@ -163,26 +163,6 @@ export function twoHands(
   return out;
 }
 
-/** A single static hand held at a fixed image-space palm position. */
-export function staticHand(
-  position: Point2,
-  frames: number,
-  startT = 0,
-  hz = 60,
-  shape: HandShape = {},
-): FrameSpec[] {
-  return sweep({
-    x0: position.x,
-    y0: position.y,
-    x1: position.x,
-    y1: position.y,
-    frames,
-    hz,
-    startT,
-    shape,
-  });
-}
-
 /** Insert a dropout: `count` frames from `fromFrame` where `handIndex` is absent. */
 export function withDropout(
   frames: FrameSpec[],
@@ -196,15 +176,6 @@ export function withDropout(
   });
 }
 
-/** Append `count` hand-free frames after the last frame of `frames`. */
-export function withBlankTail(frames: FrameSpec[], count: number, hz = 60): FrameSpec[] {
-  const step = 1000 / hz;
-  const lastT = frames.length > 0 ? frames[frames.length - 1]!.t : 0;
-  const out: FrameSpec[] = frames.map((frame) => ({ t: frame.t, hands: [...frame.hands] }));
-  for (let i = 1; i <= count; i += 1) out.push({ t: lastT + i * step, hands: [] });
-  return out;
-}
-
 /** Bounded uniform jitter on every palm position, from a seeded PRNG. */
 export function withJitter(frames: FrameSpec[], amplitude: number, seed = 0x5eed): FrameSpec[] {
   const random = mulberry32(seed);
@@ -216,11 +187,6 @@ export function withJitter(frames: FrameSpec[], amplitude: number, seed = 0x5eed
       y: hand.y + (random() * 2 - 1) * amplitude,
     })),
   }));
-}
-
-/** Concatenate sequences, keeping their own timestamps. */
-export function concatFrames(...parts: FrameSpec[][]): FrameSpec[] {
-  return parts.flat();
 }
 
 /* -------------------------------------------------------------------------- */
@@ -298,7 +264,8 @@ export function runControlSequence(
     tracker.setSmoothing(configFromSmoothingAmount(options.smoothing ?? settings.smoothing));
   }
   const controller =
-    options.controller ?? new ThereminController(options.timings ? { timings: options.timings } : {});
+    options.controller ??
+    new ThereminController(options.timings ? { timings: options.timings } : {});
   if (options.pitchAnchor && options.volumeAnchor) {
     controller.setAnchors(options.pitchAnchor, options.volumeAnchor);
   }

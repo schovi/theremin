@@ -15,7 +15,11 @@ import {
   screenToDisplay,
   screenToNdc,
 } from '../../camera/videoCoordinates';
-import type { FrameRotation, VideoDisplayGeometry, VideoDisplayTransform } from '../../camera/videoCoordinates';
+import type {
+  FrameRotation,
+  VideoDisplayGeometry,
+  VideoDisplayTransform,
+} from '../../camera/videoCoordinates';
 import type { Point2 } from '../../tracking/types';
 
 function geometry(overrides: Partial<VideoDisplayGeometry> = {}): VideoDisplayGeometry {

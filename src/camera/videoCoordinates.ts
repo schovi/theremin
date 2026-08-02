@@ -124,7 +124,8 @@ export function computeVideoDisplayTransform(
   const oriented = orientedFrameSize(frameWidth, frameHeight, geometry.rotation);
   const scaleX = displayWidth / oriented.width;
   const scaleY = displayHeight / oriented.height;
-  const scale = geometry.objectFit === 'contain' ? Math.min(scaleX, scaleY) : Math.max(scaleX, scaleY);
+  const scale =
+    geometry.objectFit === 'contain' ? Math.min(scaleX, scaleY) : Math.max(scaleX, scaleY);
 
   const paintedWidth = oriented.width * scale;
   const paintedHeight = oriented.height * scale;

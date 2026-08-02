@@ -94,12 +94,18 @@ async function downloadModel() {
     }
     const { rename } = await import('node:fs/promises');
     await rename(tmp, modelPath);
-    console.info(`[assets] Model -> ${path.relative(root, modelPath)} (${(info.size / 1e6).toFixed(1)} MB)`);
+    console.info(
+      `[assets] Model -> ${path.relative(root, modelPath)} (${(info.size / 1e6).toFixed(1)} MB)`,
+    );
     return true;
   } catch (error) {
     await rm(tmp, { force: true });
-    console.warn(`[assets] Model download failed: ${error instanceof Error ? error.message : String(error)}`);
-    console.warn('[assets] Fix by running `npm run assets` when online, or place the file manually at');
+    console.warn(
+      `[assets] Model download failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    console.warn(
+      '[assets] Fix by running `npm run assets` when online, or place the file manually at',
+    );
     console.warn(`[assets]   ${path.relative(root, modelPath)}`);
     console.warn(`[assets] Source: ${MODEL_URL}`);
     return false;
