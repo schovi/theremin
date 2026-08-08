@@ -33,8 +33,8 @@ const DEFAULTS: Required<AudioEngineOptions> = {
   frequencyTimeConstant: 0.014,
   gainTimeConstant: 0.02,
   fadeSeconds: 0.12,
-  vibratoRate: 5.2,
-  vibratoDepthCents: 9,
+  vibratoRate: 5.4,
+  vibratoDepthCents: 24,
 };
 
 export type AudioEngineState = 'idle' | 'starting' | 'running' | 'suspended' | 'closed';
@@ -100,10 +100,20 @@ export class ThereminAudioEngine {
 
   private muted = false;
 
-  private vibratoEnabled = true;
+  private vibratoRateHz: number;
+
+  /** Depth in cents at full amount, and the live 0..1 scaler applied to it. */
+  private vibratoDepthCents: number;
+
+  private vibratoAmount = 0;
+
+  /** Last depth actually written to the AudioParam, so per-frame calls stay free. */
+  private appliedVibratoCents = -1;
 
   constructor(options: AudioEngineOptions = {}) {
     this.options = { ...DEFAULTS, ...options };
+    this.vibratoRateHz = this.options.vibratoRate;
+    this.vibratoDepthCents = this.options.vibratoDepthCents;
   }
 
   get state(): AudioEngineState {
@@ -237,12 +247,10 @@ export class ThereminAudioEngine {
 
     this.vibratoOsc = ctx.createOscillator();
     this.vibratoOsc.type = 'sine';
-    this.vibratoOsc.frequency.setValueAtTime(this.options.vibratoRate, now);
+    this.vibratoOsc.frequency.setValueAtTime(this.vibratoRateHz, now);
     this.vibratoDepth = ctx.createGain();
-    this.vibratoDepth.gain.setValueAtTime(
-      this.vibratoEnabled ? this.options.vibratoDepthCents : 0,
-      now,
-    );
+    this.appliedVibratoCents = this.vibratoDepthCents * this.vibratoAmount;
+    this.vibratoDepth.gain.setValueAtTime(this.appliedVibratoCents, now);
 
     this.mainOsc.connect(this.mainMix).connect(this.timbreBus);
     this.detuneOsc.connect(this.detuneMix).connect(this.timbreBus);
@@ -256,9 +264,12 @@ export class ThereminAudioEngine {
       .connect(this.master)
       .connect(ctx.destination);
 
+    // Every voice is modulated, including the sub: detune is in cents, so one shared control
+    // signal moves them all by the same musical interval and the chord stays coherent.
     this.vibratoOsc.connect(this.vibratoDepth);
     this.vibratoDepth.connect(this.mainOsc.detune);
     this.vibratoDepth.connect(this.detuneOsc.detune);
+    this.vibratoDepth.connect(this.subOsc.detune);
 
     this.mainOsc.start();
     this.detuneOsc.start();
@@ -322,15 +333,50 @@ export class ThereminAudioEngine {
     return this.muted;
   }
 
-  setVibrato(enabled: boolean): void {
-    this.vibratoEnabled = enabled;
+  /**
+   * Vibrato shape: speed in Hz and depth in cents *at full amount*.
+   *
+   * Depth is expressed in cents rather than Hz so the wobble is the same musical interval at
+   * the bottom and the top of the range — a fixed Hz offset would be a wide vibrato low down
+   * and inaudible high up.
+   */
+  setVibratoShape(rateHz: number, depthCents: number): void {
+    if (Number.isFinite(rateHz)) this.vibratoRateHz = clamp(rateHz, 0.1, 20);
+    if (Number.isFinite(depthCents)) this.vibratoDepthCents = clamp(depthCents, 0, 200);
+    const ctx = this.context;
+    if (ctx && this.vibratoOsc) {
+      this.vibratoOsc.frequency.setTargetAtTime(this.vibratoRateHz, ctx.currentTime, 0.05);
+    }
+    this.applyVibratoDepth();
+  }
+
+  /**
+   * Live vibrato depth scaler, 0..1. Safe to call every frame: the parameter is only touched
+   * when the resulting depth actually moves, and then only through a time constant, so a
+   * hand opening gradually is heard as the vibrato blooming rather than as steps.
+   */
+  setVibratoAmount(amount: number): void {
+    const next = clamp01(amount);
+    if (Math.abs(next - this.vibratoAmount) < 0.004) return;
+    this.vibratoAmount = next;
+    this.applyVibratoDepth();
+  }
+
+  get vibrato(): { rateHz: number; depthCents: number; amount: number } {
+    return {
+      rateHz: this.vibratoRateHz,
+      depthCents: this.vibratoDepthCents,
+      amount: this.vibratoAmount,
+    };
+  }
+
+  private applyVibratoDepth(): void {
+    const target = this.vibratoDepthCents * this.vibratoAmount;
+    if (Math.abs(target - this.appliedVibratoCents) < 0.05) return;
+    this.appliedVibratoCents = target;
     const ctx = this.context;
     if (!ctx || !this.vibratoDepth) return;
-    this.vibratoDepth.gain.setTargetAtTime(
-      enabled ? this.options.vibratoDepthCents : 0,
-      ctx.currentTime,
-      0.05,
-    );
+    this.vibratoDepth.gain.setTargetAtTime(target, ctx.currentTime, 0.09);
   }
 
   private applyMasterGain(fadeSeconds = 0.05): void {

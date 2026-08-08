@@ -36,6 +36,23 @@ export function configFromSmoothingAmount(amount: number): OneEuroConfig {
   };
 }
 
+/**
+ * A softer variant of a configuration, for values that are only ever *looked at*.
+ *
+ * The skeleton overlay and the openness reading can afford more lag than the control point
+ * can: nobody hears a fingertip arriving two frames late, but everybody sees it shimmering.
+ * Lowering the cutoff (and the velocity adaptation with it) buys visible steadiness for
+ * latency that does not reach the audio path.
+ */
+export function softenConfig(config: OneEuroConfig, factor = 0.55): OneEuroConfig {
+  const scale = factor <= 0 ? 1 : factor;
+  return {
+    minCutoff: Math.max(0.2, config.minCutoff * scale),
+    beta: config.beta * scale,
+    dCutoff: config.dCutoff,
+  };
+}
+
 function alphaFor(cutoffHz: number, dtSeconds: number): number {
   const tau = 1 / (2 * Math.PI * cutoffHz);
   return 1 / (1 + tau / dtSeconds);
@@ -117,6 +134,59 @@ export class OneEuroFilter {
   /** Estimated rate of change in units per second. */
   get velocity(): number {
     return this.derivative;
+  }
+}
+
+/**
+ * Two One Euro filters sharing one configuration, for a 2D landmark.
+ *
+ * All 21 landmarks of both hands go through one of these every frame, which is why it is 2D:
+ * MediaPipe's z is not metric and nothing downstream reads it per landmark, so filtering it
+ * would be 42 filters of pure cost.
+ */
+export class Point2Smoother {
+  private readonly fx = new OneEuroFilter();
+
+  private readonly fy = new OneEuroFilter();
+
+  readonly value = { x: 0, y: 0 };
+
+  readonly velocity = { x: 0, y: 0 };
+
+  constructor(config: Partial<OneEuroConfig> = {}) {
+    this.setConfig(config);
+  }
+
+  setConfig(config: Partial<OneEuroConfig>): void {
+    this.fx.setConfig(config);
+    this.fy.setConfig(config);
+  }
+
+  get isInitialized(): boolean {
+    return this.fx.isInitialized;
+  }
+
+  update(x: number, y: number, timeSeconds: number): void {
+    this.value.x = this.fx.filter(x, timeSeconds);
+    this.value.y = this.fy.filter(y, timeSeconds);
+    this.velocity.x = this.fx.velocity;
+    this.velocity.y = this.fy.velocity;
+  }
+
+  snapTo(x: number, y: number, timeSeconds: number): void {
+    this.fx.snapTo(x, timeSeconds);
+    this.fy.snapTo(y, timeSeconds);
+    this.value.x = x;
+    this.value.y = y;
+    this.velocity.x = 0;
+    this.velocity.y = 0;
+  }
+
+  reset(): void {
+    this.fx.reset();
+    this.fy.reset();
+    this.value.x = this.value.y = 0;
+    this.velocity.x = this.velocity.y = 0;
   }
 }
 

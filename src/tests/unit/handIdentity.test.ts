@@ -6,6 +6,7 @@ import { synthesizeHands } from '../../tracking/syntheticHands';
 import {
   handAtImagePalm,
   runTrackingSequence,
+  stdDev,
   sweep,
   twoHands,
   withDropout,
@@ -232,6 +233,79 @@ describe('landmark conversion', () => {
 
     expect(plain).toBeCloseTo(-0.25 * (640 / 480), 9);
     expect(flipped).toBeCloseTo(-plain, 9);
+  });
+});
+
+describe('skeleton landmarks', () => {
+  it('exposes all 21 landmarks in screen space, matching the control points', () => {
+    const tracker = new HandIdentityTracker();
+    const hand = tracker.update(synthesizeHands([handAtImagePalm(0.4, 0.5)]), makeMapper(), 0)[0]!;
+
+    expect(hand.landmarks).toHaveLength(21);
+    // The first frame snaps, so the smoothed skeleton and the control points agree exactly.
+    expect(hand.landmarks[8]!.x).toBeCloseTo(hand.indexTip.x, 9);
+    expect(hand.landmarks[8]!.y).toBeCloseTo(hand.indexTip.y, 9);
+    expect(hand.landmarks[0]!.x).toBeCloseTo(hand.wrist.x, 9);
+    expect(hand.span).toBeGreaterThan(0);
+  });
+
+  it('filters the drawn skeleton harder than the control point', () => {
+    // The control point drives the note and must stay responsive; the skeleton only has to
+    // look steady, so it is allowed to lag.
+    const frames = withJitter(
+      twoHands({ x: 0.3, y: 0.5 }, { x: 0.7, y: 0.45 }, 0, 60, HZ),
+      0.006,
+      31,
+    );
+    const run = runTrackingSequence(frames, makeMapper(), { smoothing: SMOOTHING });
+    const settled = run.slice(10);
+
+    const controlSpread = stdDev(settled.map((frame) => frame[0]!.indexTip.x));
+    const drawnSpread = stdDev(settled.map((frame) => frame[0]!.landmarks[8]!.x));
+
+    expect(controlSpread).toBeGreaterThan(0);
+    expect(drawnSpread).toBeLessThan(controlSpread);
+  });
+});
+
+describe('hand openness', () => {
+  const opennessOf = (curl: number, scale = 0.22): number => {
+    const tracker = new HandIdentityTracker();
+    const sample = synthesizeHands([handAtImagePalm(0.5, 0.5, { curl, scale })]);
+    return tracker.update(sample, makeMapper(), 0)[0]!.openness;
+  };
+
+  it('reads a spread hand as open and a fist as closed', () => {
+    expect(opennessOf(0)).toBeGreaterThan(0.95);
+    expect(opennessOf(1)).toBe(0);
+    const half = opennessOf(0.5);
+    expect(half).toBeGreaterThan(0.2);
+    expect(half).toBeLessThan(0.8);
+  });
+
+  it('is unchanged when the same gesture is made closer to the camera', () => {
+    // Openness drives timbre. If it tracked apparent size, leaning towards the camera would
+    // change the sound, which is not something the player asked for.
+    expect(opennessOf(0.5, 0.34)).toBeCloseTo(opennessOf(0.5, 0.16), 6);
+  });
+
+  it('follows a hand that opens over time', () => {
+    const frames: FrameSpec[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      frames.push({
+        t: (i * 1000) / HZ,
+        hands: [handAtImagePalm(0.5, 0.5, { curl: i < 5 ? 1 : 0 })],
+      });
+    }
+    const run = runTrackingSequence(frames, makeMapper(), { smoothing: SMOOTHING });
+    const values = run.map((frame) => frame[0]!.openness);
+
+    expect(values[4]).toBe(0);
+    // Smoothed, so it climbs rather than jumping, and it gets all the way there.
+    expect(values[5]!).toBeLessThan(0.9);
+    for (let i = 6; i < values.length; i += 1)
+      expect(values[i]!).toBeGreaterThanOrEqual(values[i - 1]!);
+    expect(values[39]!).toBeGreaterThan(0.95);
   });
 });
 

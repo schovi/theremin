@@ -31,6 +31,23 @@ export interface LiveReadout {
   handCount: number;
   /** True while the audio engine is running and unmuted. */
   sounding: boolean;
+  /** Live vibrato depth, 0..1, after the mode has been applied. */
+  vibrato: number;
+  /** True when vibrato follows the pitch hand, so the meter is worth showing. */
+  vibratoFollowsHand: boolean;
+}
+
+/**
+ * A floating label pinned to one of the player's hands.
+ *
+ * Positions are fractions of the stage box (0,0 = top left, 1,1 = bottom right) rather than
+ * screen units, so the shell can place them without knowing anything about the camera
+ * geometry or the current canvas size.
+ */
+export interface HandTag {
+  role: 'pitch' | 'volume';
+  u: number;
+  v: number;
 }
 
 export interface DiagnosticsSnapshot {
@@ -99,6 +116,8 @@ export interface UiCallbacks {
   onExitXr(): void;
 
   onSettingChange<K extends keyof Settings>(key: K, value: Settings[K]): void;
+  /** Several settings that must move together, e.g. both ends of a pitch-range preset. */
+  onSettingsPatch(patch: Partial<Settings>): void;
   onPlacementChange(patch: Partial<PlacementSettings>): void;
 }
 
@@ -117,6 +136,8 @@ export interface UiShell {
   setSettings(settings: Readonly<Settings>): void;
   setCapabilities(capabilities: Readonly<UiCapabilities>): void;
   setReadout(readout: Readonly<LiveReadout>): void;
+  /** Per-frame: labels pinned to the hands currently driving a control. */
+  setHandTags(tags: readonly HandTag[]): void;
   setDiagnostics(snapshot: Readonly<DiagnosticsSnapshot>): void;
   setCalibration(model: Readonly<CalibrationViewModel> | null): void;
   /** Transient message shown as a toast; pass null to clear. */

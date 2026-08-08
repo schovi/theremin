@@ -97,6 +97,49 @@ body {
   cursor: grab;
 }
 
+/*
+ * Role labels pinned to the player's hands.
+ *
+ * Positioned in fractions of the stage box, which the orchestrator computes from the camera
+ * geometry, so a label lands on the hand at any aspect ratio without the shell knowing
+ * anything about the camera. Movement is left untransitioned on purpose: a label that eases
+ * towards the hand reads as lag in the tracking itself.
+ */
+.stage__tags {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.handtag {
+  position: absolute;
+  /* Kept clear of the edges: a hand half out of frame still gets a readable label. */
+  left: clamp(46px, var(--x, 50%), calc(100% - 46px));
+  top: clamp(28px, var(--y, 50%), calc(100% - 12px));
+  transform: translate(-50%, calc(-100% - 18px));
+  padding: 2px 9px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+}
+
+.handtag--pitch {
+  background: rgba(255, 176, 87, 0.94);
+  border-color: rgba(255, 214, 168, 0.7);
+  color: #1b1105;
+}
+
+.handtag--volume {
+  background: rgba(87, 214, 255, 0.94);
+  border-color: rgba(186, 236, 255, 0.7);
+  color: #04161d;
+}
+
 /* --- chrome scaffold ------------------------------------------------------ */
 
 .chrome {
@@ -381,6 +424,23 @@ body {
   transform-origin: left center;
 }
 
+/* Vibrato has its own, slimmer meter so the player can see the gesture registering. */
+.meter--vibrato {
+  height: 5px;
+}
+
+.meter--vibrato .meter__fill {
+  background: linear-gradient(90deg, rgba(255, 176, 87, 0.5), var(--pitch));
+}
+
+.readout__tag {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
 .pill {
   display: inline-flex;
   align-items: center;
@@ -458,6 +518,21 @@ body {
   overflow-x: auto;
   scrollbar-width: thin;
   -webkit-overflow-scrolling: touch;
+}
+
+/*
+ * The secondary row. Everything here is reachable in one press, but none of it belongs in
+ * the way while somebody is playing, so it only exists once "More" is pressed.
+ */
+.transport--more {
+  flex-wrap: wrap;
+  padding: 6px;
+}
+
+.transport--more .btn {
+  min-height: 36px;
+  padding: 6px 11px;
+  font-size: 12.5px;
 }
 
 .theremin[data-model-ready='false'] .needs-model {
@@ -612,6 +687,78 @@ body {
   gap: 9px;
 }
 
+/*
+ * The exact numbers, one disclosure down. Nothing has been removed from the app — it has
+ * been sorted into "what you change while learning" and "what you change once".
+ */
+.group--advanced {
+  display: block;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.group--advanced > summary {
+  cursor: pointer;
+  padding: 4px 0;
+  list-style-position: inside;
+}
+
+.group--advanced > summary::marker {
+  color: var(--muted);
+}
+
+.group--advanced[open] > summary {
+  margin-bottom: 6px;
+}
+
+.group--advanced > *:not(summary) {
+  margin-bottom: 9px;
+}
+
+.group--advanced h4 {
+  margin: 14px 0 0;
+}
+
+.field__group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+/* One plain sentence per control, saying what it does to the sound or the feel. */
+.field__hint {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.shortcuts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.shortcuts dt {
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.shortcuts dd {
+  margin: 0;
+}
+
 .field {
   display: grid;
   grid-template-columns: 1fr auto;
@@ -697,9 +844,12 @@ body {
 
 .segment__item label {
   flex: 1;
-  padding: 6px 8px;
+  padding: 6px 5px;
   border-radius: 999px;
-  font-size: 12.5px;
+  font-size: 12px;
+  /* Four options have to fit across the drawer without any of them wrapping to two lines
+     and making the whole control twice as tall. */
+  white-space: nowrap;
   text-align: center;
   color: var(--muted);
   cursor: pointer;
@@ -748,6 +898,17 @@ body {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+/* Three sentences of "how to stand and what your hands do", before the camera is touched. */
+.panel__steps {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13.5px;
+  color: #dde4ec;
 }
 
 .panel__privacy {
@@ -819,6 +980,42 @@ body {
 
   .panel {
     padding: 18px 16px 16px;
+  }
+}
+
+@media (max-width: 560px) {
+  /* Both rows go icon-only rather than scrolling sideways off the screen; only the primary
+     action keeps its words, and even that one drops to just "Start". */
+  .transport .btn:not(.btn--primary) {
+    min-width: 40px;
+    padding: 7px;
+  }
+
+  .transport--more .btn {
+    min-width: 36px;
+    padding: 6px;
+  }
+
+  .transport .btn:not(.btn--primary) .btn__label,
+  .btn__label-rest {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  /* ...except the armed Reset button, whose whole point is the "Confirm reset?" label. */
+  .transport--more .btn[data-armed='true'] .btn__label {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+  }
+
+  .handtag {
+    font-size: 9.5px;
+    padding: 1px 7px;
   }
 }
 

@@ -17,6 +17,8 @@ interface HandSpec {
   x: number;
   y: number;
   scale?: number;
+  /** 0 = flat open hand, 1 = closed fist. Drives the gestural vibrato. */
+  curl?: number;
 }
 
 const VIEWPORT = { width: 1280, height: 720 };
@@ -220,6 +222,10 @@ test.describe('Virtual Theremin', () => {
     await holdHands(page, [NEAR_PITCH, NEAR_VOLUME], 400);
 
     await expect(page.getByTestId('diagnostics-panel')).toBeHidden();
+    // Diagnostics live in the secondary transport row, which is collapsed while playing.
+    await expect(page.getByTestId('transport-more')).toBeHidden();
+    await page.getByTestId('more-toggle').click();
+    await expect(page.getByTestId('transport-more')).toBeVisible();
     await page.getByTestId('diagnostics-toggle').click();
     const panel = page.getByTestId('diagnostics-panel');
     await expect(panel).toBeVisible();
@@ -251,6 +257,99 @@ test.describe('Virtual Theremin', () => {
     // The hand now driving pitch is the one parked by the volume loop, which is much further
     // from the pitch antenna, so the frequency must drop noticeably.
     expect(after).toBeLessThan(before);
+  });
+
+  test('labels each hand with the control it is driving', async ({ page }) => {
+    await gotoApp(page);
+    await reachReadyState(page);
+
+    await expect(page.getByTestId('hand-tag-pitch')).toBeHidden();
+    await holdHands(page, [NEAR_PITCH, NEAR_VOLUME], 600);
+
+    const pitchTag = page.getByTestId('hand-tag-pitch');
+    const volumeTag = page.getByTestId('hand-tag-volume');
+    await expect(pitchTag).toBeVisible();
+    await expect(volumeTag).toBeVisible();
+
+    // The labels are pinned to the hands, so they sit on opposite sides of the stage.
+    const pitchBox = await pitchTag.boundingBox();
+    const volumeBox = await volumeTag.boundingBox();
+    expect(pitchBox).not.toBeNull();
+    expect(volumeBox).not.toBeNull();
+    expect(Math.abs(pitchBox!.x - volumeBox!.x)).toBeGreaterThan(100);
+
+    await page.evaluate(() => window.__theremin?.clearHands());
+    await expect(pitchTag).toBeHidden();
+  });
+
+  test('opening the pitch hand widens the vibrato', async ({ page }) => {
+    await gotoApp(page);
+    await reachReadyState(page);
+
+    await holdHands(page, [{ ...NEAR_PITCH, curl: 1 }, NEAR_VOLUME], 700);
+    const closed = await page.evaluate(() => window.__theremin?.getReadout().vibrato ?? -1);
+
+    await holdHands(page, [{ ...NEAR_PITCH, curl: 0 }, NEAR_VOLUME], 900);
+    const open = await page.evaluate(() => window.__theremin?.getReadout().vibrato ?? -1);
+
+    expect(closed).toBeLessThan(0.1);
+    expect(open).toBeGreaterThan(0.8);
+    expect(await page.evaluate(() => window.__theremin?.getSettings().vibratoMode)).toBe('hand');
+
+    // A fixed preset ignores the hand entirely.
+    await page.evaluate(() => window.__theremin?.updateSettings({ vibratoMode: 'gentle' }));
+    await holdHands(page, [{ ...NEAR_PITCH, curl: 1 }, NEAR_VOLUME], 400);
+    const preset = await page.evaluate(() => window.__theremin?.getReadout().vibrato ?? -1);
+    expect(preset).toBeGreaterThan(0.3);
+  });
+
+  test('settings open on plain-language controls, with the numbers one level down', async ({
+    page,
+  }) => {
+    await gotoApp(page);
+    await reachReadyState(page);
+
+    await expect(page.getByTestId('settings-drawer')).toBeHidden();
+    await page.getByTestId('settings-toggle').click();
+    const drawer = page.getByTestId('settings-drawer');
+    await expect(drawer).toBeVisible();
+
+    // The first screen is choices, not numbers.
+    await expect(page.getByTestId('setting-vibrato')).toBeVisible();
+    await expect(page.getByTestId('setting-pitch-range')).toBeVisible();
+    await expect(page.getByTestId('setting-response')).toBeVisible();
+    // Exact frequencies exist, but only for whoever goes looking.
+    await expect(page.getByTestId('setting-min-frequency')).toBeHidden();
+    await page.getByTestId('settings-advanced').locator('summary').click();
+    await expect(page.getByTestId('setting-min-frequency')).toBeVisible();
+
+    // Choosing a named pitch range moves both ends together.
+    await drawer.locator('label[for="setting-pitch-range-bright"]').click();
+    const settings = await page.evaluate(() => window.__theremin?.getSettings());
+    expect(settings?.minFrequency).toBe(220);
+    expect(settings?.maxFrequency).toBe(3520);
+    await expect(page.getByTestId('setting-min-frequency')).toHaveValue('220');
+  });
+
+  test('keyboard shortcuts drive the transport without aiming at a button', async ({ page }) => {
+    await gotoApp(page);
+    await reachReadyState(page);
+    await holdHands(page, [NEAR_PITCH, NEAR_VOLUME], 300);
+
+    expect(await page.evaluate(() => window.__theremin?.getSettings().swapHands)).toBe(false);
+    await page.keyboard.press('s');
+    expect(await page.evaluate(() => window.__theremin?.getSettings().swapHands)).toBe(true);
+
+    await page.keyboard.press('m');
+    expect(await page.evaluate(() => window.__theremin?.getSettings().muted)).toBe(true);
+
+    // Typing into a field must never reach the transport.
+    await page.getByTestId('settings-toggle').click();
+    await page.getByTestId('setting-sensitivity').focus();
+    await page.keyboard.press('m');
+    expect(await page.evaluate(() => window.__theremin?.getSettings().muted)).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('settings-drawer')).toBeHidden();
   });
 
   test('settings persist across a reload', async ({ page }) => {
