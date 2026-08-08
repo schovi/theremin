@@ -16,7 +16,7 @@ import {
   stdDev,
   withJitter,
 } from '../helpers/handSequences';
-import type { FrameSpec } from '../helpers/handSequences';
+import type { FrameSpec, HandShape } from '../helpers/handSequences';
 
 function makeMapper(): VideoCoordinateMapper {
   const mapper = new VideoCoordinateMapper();
@@ -43,8 +43,8 @@ const FULL_GAIN = DEFAULT_SETTINGS.masterVolume * MAX_OUTPUT_GAIN;
 const mapper = makeMapper();
 
 /** A hand whose palm sits `(dx, dy)` screen units from an anchor. */
-function near(anchor: Point2, dx: number, dy: number): SyntheticHandOptions {
-  return handAtScreenPalm(mapper, anchor.x + dx, anchor.y + dy);
+function near(anchor: Point2, dx: number, dy: number, shape: HandShape = {}): SyntheticHandOptions {
+  return handAtScreenPalm(mapper, anchor.x + dx, anchor.y + dy, shape);
 }
 
 /** `frames` identical frames at `hz`, starting at `startT`. */
@@ -199,6 +199,116 @@ describe('role assignment', () => {
     expect(new Set(states.map((state) => state.volumeHandId))).toEqual(new Set(['hand-2']));
     // The instrument keeps sounding throughout — the crossing must not silence it.
     for (const state of states.slice(5)) expect(state.gain).toBeGreaterThan(0);
+  });
+});
+
+describe('recovering from a wrong assignment', () => {
+  /** Two hands that drift from their starting points to each other's, then stay there. */
+  function crossAndHold(holdFrames: number): FrameSpec[] {
+    const startA = { x: PITCH_ANCHOR.x, y: PITCH_ANCHOR.y - 0.1 };
+    const startB = { x: VOLUME_ANCHOR.x, y: VOLUME_ANCHOR.y + 0.3 };
+    const frames: FrameSpec[] = [
+      ...hold([near(PITCH_ANCHOR, 0, -0.1), near(VOLUME_ANCHOR, 0, 0.3)], 10, 0, 30),
+    ];
+    for (let i = 0; i < 20; i += 1) {
+      const u = i / 19;
+      frames.push({
+        t: ((10 + i) * 1000) / 30,
+        hands: [
+          handAtScreenPalm(
+            mapper,
+            startA.x + (startB.x - startA.x) * u,
+            startA.y + (startB.y - startA.y) * u,
+          ),
+          handAtScreenPalm(
+            mapper,
+            startB.x + (startA.x - startB.x) * u,
+            startB.y + (startA.y - startB.y) * u,
+          ),
+        ],
+      });
+    }
+    const crossed = [
+      handAtScreenPalm(mapper, startB.x, startB.y),
+      handAtScreenPalm(mapper, startA.x, startA.y),
+    ];
+    frames.push(...hold(crossed, holdFrames, (30 * 1000) / 30, 30));
+    return frames;
+  }
+
+  it('exchanges the roles once the hands stay on the wrong sides', () => {
+    // 45 frames at 30 Hz is 1.5 s held crossed, past the 900 ms the safety net waits for.
+    const states = run(crossAndHold(45));
+
+    // Nothing has moved yet while the hands are still passing each other.
+    expect(states[29]!.pitchHandId).toBe('hand-1');
+    expect(last(states).pitchHandId).toBe('hand-2');
+    expect(last(states).volumeHandId).toBe('hand-1');
+    // It happens exactly once, and it is announced.
+    expect(states.filter((state) => state.rolesReanchored)).toHaveLength(1);
+    // The instrument keeps sounding throughout: this is a re-label, not a restart.
+    for (const state of states.slice(5)) expect(state.gain).toBeGreaterThan(0);
+  });
+
+  it('leaves the roles alone for a crossing the player passes straight through', () => {
+    // 12 frames at 30 Hz is 400 ms on the wrong sides — a gesture, not a mistake.
+    const states = run(crossAndHold(12));
+
+    expect(last(states).pitchHandId).toBe('hand-1');
+    expect(states.some((state) => state.rolesReanchored)).toBe(false);
+  });
+
+  it('gives a hand that leaves and comes back the role belonging to its side', () => {
+    const gapStart = (20 * 1000) / 60;
+    // 60 frames at 60 Hz with only one hand: well past the 700 ms identity timeout, so the
+    // pitch hand comes back as a brand new track with no history to inherit.
+    const returnStart = gapStart + (60 * 1000) / 60;
+    const states = run([
+      ...hold(LOUD_PAIR, 20),
+      ...hold([near(VOLUME_ANCHOR, 0, 0.5)], 60, gapStart),
+      ...hold(LOUD_PAIR, 20, returnStart),
+    ]);
+
+    const before = states[19]!;
+    const after = last(states);
+    expect(after.pitchHandId).not.toBe(before.pitchHandId);
+    expect(after.volumeHandId).toBe(before.volumeHandId);
+    // Different identity, same job, same note.
+    expect(after.frequency).toBeCloseTo(before.frequency, 6);
+    expect(after.gain).toBeCloseTo(before.gain, 9);
+  });
+});
+
+describe('vibrato', () => {
+  const openPair = [near(PITCH_ANCHOR, 0, -0.1, { curl: 0 }), near(VOLUME_ANCHOR, 0, 0.5)];
+  const fistPair = [near(PITCH_ANCHOR, 0, -0.1, { curl: 1 }), near(VOLUME_ANCHOR, 0, 0.5)];
+
+  it('follows the pitch hand when the mode is gestural', () => {
+    expect(last(run(hold(openPair, 20))).vibratoAmount).toBeGreaterThan(0.95);
+    expect(last(run(hold(fistPair, 20))).vibratoAmount).toBe(0);
+  });
+
+  it('ignores the hand for the fixed presets', () => {
+    for (const [mode, expected] of [
+      ['off', 0],
+      ['gentle', 0.42],
+      ['rich', 1],
+    ] as const) {
+      const settings: Settings = { ...SETTINGS, vibratoMode: mode };
+      expect(last(run(hold(openPair, 20), settings)).vibratoAmount).toBe(expected);
+      expect(last(run(hold(fistPair, 20), settings)).vibratoAmount).toBe(expected);
+    }
+  });
+
+  it('holds the last depth while the pitch hand is missing, rather than snapping flat', () => {
+    const gapStart = (20 * 1000) / 60;
+    const states = run([
+      ...hold(openPair, 20),
+      ...hold([near(VOLUME_ANCHOR, 0, 0.5)], 10, gapStart),
+    ]);
+
+    expect(states[19]!.vibratoAmount).toBeGreaterThan(0.95);
+    expect(last(states).vibratoAmount).toBe(states[19]!.vibratoAmount);
   });
 });
 

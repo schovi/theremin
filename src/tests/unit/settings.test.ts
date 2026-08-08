@@ -103,6 +103,22 @@ describe('sanitizing settings', () => {
     expect(fine.maxFrequency).toBe(2000);
   });
 
+  it('carries an older payload forward instead of resetting it', () => {
+    // v3 stored a boolean vibrato switch and called the skeleton "landmarks".
+    const upgraded = sanitizeSettings({ vibrato: false, showLandmarks: true, masterVolume: 0.4 });
+    expect(upgraded.vibratoMode).toBe('off');
+    expect(upgraded.showSkeleton).toBe(true);
+    expect(upgraded.masterVolume).toBeCloseTo(0.4, 12);
+
+    // `vibrato: true` only ever meant "the old fixed depth", so it takes the new default.
+    expect(sanitizeSettings({ vibrato: true }).vibratoMode).toBe(DEFAULT_SETTINGS.vibratoMode);
+    // An explicit new-style choice always wins over the legacy field.
+    expect(sanitizeSettings({ vibrato: false, vibratoMode: 'rich' }).vibratoMode).toBe('rich');
+    expect(sanitizeSettings({ vibratoMode: 'wobble' }).vibratoMode).toBe(
+      DEFAULT_SETTINGS.vibratoMode,
+    );
+  });
+
   it('widens a calibrated range that is too narrow to play', () => {
     const tight = sanitizeSettings({ pitchRange: { near: 0.3, far: 0.31 } });
     expect(tight.pitchRange.far - tight.pitchRange.near).toBeCloseTo(
@@ -248,6 +264,28 @@ describe('SettingsStore', () => {
     const partial = new SettingsStore(storage, KEY).current;
     expect(partial.masterVolume).toBe(DEFAULT_SETTINGS.masterVolume);
     expect(partial.muted).toBe(true);
+  });
+
+  it('reads settings saved under an older storage key', () => {
+    const legacyKey = 'test.settings.old';
+    storage.map.set(legacyKey, JSON.stringify({ masterVolume: 0.25, vibrato: false }));
+
+    const store = new SettingsStore(storage, KEY, [legacyKey]);
+    expect(store.current.masterVolume).toBeCloseTo(0.25, 12);
+    expect(store.current.vibratoMode).toBe('off');
+
+    // The next write lands under the current key; the old entry is simply left behind.
+    store.update({ muted: true });
+    store.flush();
+    expect(sanitizeSettings(JSON.parse(storage.getItem(KEY)!)).masterVolume).toBeCloseTo(0.25, 12);
+  });
+
+  it('prefers the current key over an older one', () => {
+    const legacyKey = 'test.settings.old';
+    storage.map.set(legacyKey, JSON.stringify({ masterVolume: 0.25 }));
+    storage.map.set(KEY, JSON.stringify({ masterVolume: 0.9 }));
+
+    expect(new SettingsStore(storage, KEY, [legacyKey]).current.masterVolume).toBeCloseTo(0.9, 12);
   });
 
   it('runs without any storage at all', () => {

@@ -30,21 +30,46 @@ export interface Point2 {
 
 export type Handedness = 'Left' | 'Right' | 'Unknown';
 
+/** Number of landmarks MediaPipe reports for one hand. */
+export const HAND_LANDMARK_COUNT = 21;
+
 /** MediaPipe hand-landmark indices we care about. */
 export const LANDMARK = {
   WRIST: 0,
+  THUMB_MCP: 2,
   THUMB_TIP: 4,
   INDEX_MCP: 5,
   INDEX_TIP: 8,
   MIDDLE_MCP: 9,
   MIDDLE_TIP: 12,
   RING_MCP: 13,
+  RING_TIP: 16,
   PINKY_MCP: 17,
   PINKY_TIP: 20,
 } as const;
 
 /** Landmarks averaged to derive a stable palm centre. */
 export const PALM_LANDMARKS: readonly number[] = [
+  LANDMARK.WRIST,
+  LANDMARK.INDEX_MCP,
+  LANDMARK.MIDDLE_MCP,
+  LANDMARK.RING_MCP,
+  LANDMARK.PINKY_MCP,
+];
+
+/** The four finger tips used to measure how open the hand is (the thumb is too mobile). */
+export const FINGER_TIPS: readonly number[] = [
+  LANDMARK.INDEX_TIP,
+  LANDMARK.MIDDLE_TIP,
+  LANDMARK.RING_TIP,
+  LANDMARK.PINKY_TIP,
+];
+
+/** Every landmark that terminates a digit; drawn larger by the skeleton overlay. */
+export const TIP_LANDMARKS: readonly number[] = [LANDMARK.THUMB_TIP, ...FINGER_TIPS];
+
+/** The five landmarks outlining the palm, in winding order, for the skeleton's palm fill. */
+export const PALM_OUTLINE: readonly number[] = [
   LANDMARK.WRIST,
   LANDMARK.INDEX_MCP,
   LANDMARK.MIDDLE_MCP,
@@ -123,6 +148,19 @@ export interface TrackedHand {
   wrist: Vector3;
   /** Palm velocity in screen units per second. */
   velocity: Vector3;
+  /**
+   * All 21 landmarks, smoothed, in **screen** space — the same points the skeleton overlay
+   * draws. Reused between frames like the rest of `TrackedHand`, so copy before retaining.
+   */
+  landmarks: readonly Point2[];
+  /**
+   * How open the hand is: 0 is a closed fist, 1 is a fully spread hand. Scale-invariant, so
+   * it does not change as the player moves towards or away from the camera. Smoothed harder
+   * than position because it drives timbre rather than pitch.
+   */
+  openness: number;
+  /** Palm size in screen units (wrist to middle knuckle); used as a matching cue. */
+  span: number;
   /** False while the hand is being coasted through a brief detection dropout. */
   visible: boolean;
   /** `performance.now()` timestamp of the most recent observation. */
@@ -160,6 +198,54 @@ export function clamp01(value: number): number {
 
 export function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
+}
+
+/**
+ * Ratio of mean fingertip reach to palm length at which the hand reads as fully closed /
+ * fully open. Measured from MediaPipe output: a fist sits near 1.15, a flat spread hand near
+ * 2.0. The band is deliberately narrower than the extremes so both ends are reachable without
+ * straining.
+ */
+const OPENNESS_CLOSED_RATIO = 1.25;
+const OPENNESS_OPEN_RATIO = 1.9;
+
+/**
+ * How open a hand is, from its landmarks, in 0..1.
+ *
+ * Uses the mean distance from the wrist to the four finger tips, divided by the palm length
+ * (wrist to middle knuckle). Dividing by the hand's own size is what makes the reading
+ * independent of how far the player is from the camera — an absolute distance would read
+ * "closed" simply because the player stepped back.
+ *
+ * Returns 0 for degenerate input rather than throwing: this runs per frame on model output.
+ */
+export function handOpenness(points: readonly Point2[]): number {
+  const wrist = points[LANDMARK.WRIST];
+  const middleMcp = points[LANDMARK.MIDDLE_MCP];
+  if (!wrist || !middleMcp) return 0;
+  const palmLength = Math.hypot(middleMcp.x - wrist.x, middleMcp.y - wrist.y);
+  if (!(palmLength > 1e-5)) return 0;
+
+  let reach = 0;
+  let counted = 0;
+  for (const index of FINGER_TIPS) {
+    const tip = points[index];
+    if (!tip) continue;
+    reach += Math.hypot(tip.x - wrist.x, tip.y - wrist.y);
+    counted += 1;
+  }
+  if (counted === 0) return 0;
+
+  const ratio = reach / counted / palmLength;
+  return normalizeRange(ratio, OPENNESS_CLOSED_RATIO, OPENNESS_OPEN_RATIO);
+}
+
+/** Palm length (wrist to middle knuckle) in whatever space `points` are expressed in. */
+export function handSpan(points: readonly Point2[]): number {
+  const wrist = points[LANDMARK.WRIST];
+  const middleMcp = points[LANDMARK.MIDDLE_MCP];
+  if (!wrist || !middleMcp) return 0;
+  return Math.hypot(middleMcp.x - wrist.x, middleMcp.y - wrist.y);
 }
 
 /** Maps a value from [inMin, inMax] to [0,1], clamped. Returns 0 for a degenerate range. */

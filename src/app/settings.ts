@@ -11,6 +11,18 @@ import { clamp } from '../tracking/types';
 
 export type FacingMode = 'user' | 'environment';
 
+/**
+ * How the vibrato depth is decided.
+ *
+ *  - `off`     no vibrato at all: a pure, glassy tone.
+ *  - `gentle`  a constant, subtle warmth.
+ *  - `rich`    a constant, operatic wobble.
+ *  - `hand`    the pitch hand shapes it: a fist is flat, an open hand sings.
+ */
+export type VibratoMode = 'off' | 'gentle' | 'rich' | 'hand';
+
+export const VIBRATO_MODES: readonly VibratoMode[] = ['off', 'gentle', 'rich', 'hand'];
+
 /** A calibrated near/far distance range in isotropic screen units. */
 export interface ControlRange {
   near: number;
@@ -56,7 +68,11 @@ export interface Settings {
   /** Master output level, 0 – 1. */
   masterVolume: number;
   muted: boolean;
-  vibrato: boolean;
+  vibratoMode: VibratoMode;
+  /** Vibrato speed in Hz. */
+  vibratoRate: number;
+  /** Vibrato depth in cents at full amount; the mode scales this. */
+  vibratoDepth: number;
 
   // --- calibration --------------------------------------------------------
   calibrated: boolean;
@@ -68,7 +84,8 @@ export interface Settings {
 
   // --- diagnostics / a11y -------------------------------------------------
   showDiagnostics: boolean;
-  showLandmarks: boolean;
+  /** Draw the tracked hand skeleton over the camera image. */
+  showSkeleton: boolean;
   reducedMotion: boolean;
 }
 
@@ -86,7 +103,7 @@ export const DEFAULT_PLACEMENT: PlacementSettings = {
  * which is comfortable for both a laptop webcam and a phone held at arm's length.
  */
 export const DEFAULT_SETTINGS: Settings = {
-  version: 3,
+  version: 4,
 
   facingMode: 'user',
   mirrorPreview: true,
@@ -97,13 +114,17 @@ export const DEFAULT_SETTINGS: Settings = {
   invertVolume: false,
   controlPoint: 'palm',
   sensitivity: 1,
-  smoothing: 0.35,
+  // Half-way up the slider: enough filtering that a still hand holds a still note, without
+  // the lag being audible as a smear when the hand moves.
+  smoothing: 0.5,
 
   minFrequency: 110,
   maxFrequency: 1760,
   masterVolume: 0.7,
   muted: false,
-  vibrato: true,
+  vibratoMode: 'hand',
+  vibratoRate: 5.4,
+  vibratoDepth: 24,
 
   calibrated: false,
   pitchRange: { near: 0.1, far: 0.55 },
@@ -112,7 +133,7 @@ export const DEFAULT_SETTINGS: Settings = {
   placement: { ...DEFAULT_PLACEMENT },
 
   showDiagnostics: false,
-  showLandmarks: false,
+  showSkeleton: true,
   reducedMotion: false,
 };
 
@@ -123,6 +144,10 @@ export const SETTINGS_LIMITS = {
   sensitivity: { min: 0.25, max: 4 },
   smoothing: { min: 0, max: 1 },
   masterVolume: { min: 0, max: 1 },
+  /** Anything faster than ~9 Hz stops reading as vibrato and starts sounding like a fault. */
+  vibratoRate: { min: 1, max: 9 },
+  /** Cents. A semitone is 100, and a whole semitone of wobble is already theatrical. */
+  vibratoDepth: { min: 0, max: 80 },
   scale: { min: 0.35, max: 3 },
   offset: { min: -1.6, max: 1.6 },
   rotation: { min: -Math.PI, max: Math.PI },
@@ -130,7 +155,13 @@ export const SETTINGS_LIMITS = {
   minRangeSpan: 0.05,
 } as const;
 
-const STORAGE_KEY = 'virtual-theremin.settings.v3';
+const STORAGE_KEY = 'virtual-theremin.settings.v4';
+
+/**
+ * Older keys, newest first. A stored payload under one of these is read once and re-saved
+ * under the current key, so upgrading the app never silently resets somebody's instrument.
+ */
+const LEGACY_STORAGE_KEYS: readonly string[] = ['virtual-theremin.settings.v3'];
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
@@ -172,13 +203,25 @@ function sanitizePlacement(value: unknown): PlacementSettings {
   };
 }
 
+/** Fields that existed in an earlier version and are still honoured when reading. */
+interface LegacySettings {
+  /** v3 and earlier: a plain on/off vibrato switch. */
+  vibrato?: unknown;
+  /** v3 and earlier: the skeleton overlay was a debug-only "landmarks" toggle. */
+  showLandmarks?: unknown;
+}
+
 /**
  * Coerce arbitrary (possibly corrupt or older-version) stored data into a valid `Settings`.
  * Never throws: unknown fields are dropped and out-of-range values are clamped.
  */
 export function sanitizeSettings(input: unknown): Settings {
-  const raw = (input ?? {}) as Partial<Settings>;
+  const raw = (input ?? {}) as Partial<Settings> & LegacySettings;
   const limits = SETTINGS_LIMITS;
+
+  // v3 stored vibrato as a boolean. `false` was a deliberate choice and is preserved; `true`
+  // only meant "the old fixed depth", so those players are moved onto the new default.
+  const legacyVibratoOff = raw.vibratoMode === undefined && raw.vibrato === false;
 
   let minFrequency = pickNumber(
     raw.minFrequency,
@@ -236,7 +279,21 @@ export function sanitizeSettings(input: unknown): Settings {
       limits.masterVolume.max,
     ),
     muted: pickBoolean(raw.muted, DEFAULT_SETTINGS.muted),
-    vibrato: pickBoolean(raw.vibrato, DEFAULT_SETTINGS.vibrato),
+    vibratoMode: legacyVibratoOff
+      ? 'off'
+      : pickEnum<VibratoMode>(raw.vibratoMode, VIBRATO_MODES, DEFAULT_SETTINGS.vibratoMode),
+    vibratoRate: pickNumber(
+      raw.vibratoRate,
+      DEFAULT_SETTINGS.vibratoRate,
+      limits.vibratoRate.min,
+      limits.vibratoRate.max,
+    ),
+    vibratoDepth: pickNumber(
+      raw.vibratoDepth,
+      DEFAULT_SETTINGS.vibratoDepth,
+      limits.vibratoDepth.min,
+      limits.vibratoDepth.max,
+    ),
 
     calibrated: pickBoolean(raw.calibrated, DEFAULT_SETTINGS.calibrated),
     pitchRange: sanitizeRange(raw.pitchRange, DEFAULT_SETTINGS.pitchRange),
@@ -245,7 +302,11 @@ export function sanitizeSettings(input: unknown): Settings {
     placement: sanitizePlacement(raw.placement),
 
     showDiagnostics: pickBoolean(raw.showDiagnostics, DEFAULT_SETTINGS.showDiagnostics),
-    showLandmarks: pickBoolean(raw.showLandmarks, DEFAULT_SETTINGS.showLandmarks),
+    showSkeleton: pickBoolean(
+      raw.showSkeleton,
+      // v3 called it `showLandmarks` and defaulted it off; honour an explicit stored choice.
+      pickBoolean(raw.showLandmarks, DEFAULT_SETTINGS.showSkeleton),
+    ),
     reducedMotion: pickBoolean(raw.reducedMotion, DEFAULT_SETTINGS.reducedMotion),
   };
 }
@@ -288,23 +349,36 @@ export class SettingsStore {
 
   private readonly changedKeys = new Set<keyof Settings>();
 
-  constructor(storage: SettingsStorage | null = safeLocalStorage(), key: string = STORAGE_KEY) {
+  constructor(
+    storage: SettingsStorage | null = safeLocalStorage(),
+    key: string = STORAGE_KEY,
+    legacyKeys: readonly string[] = LEGACY_STORAGE_KEYS,
+  ) {
     this.storage = storage;
     this.storageKey = key;
+    this.legacyKeys = legacyKeys;
     this.state = this.load();
   }
 
   private readonly storageKey: string;
 
+  private readonly legacyKeys: readonly string[];
+
   private load(): Settings {
-    if (!this.storage) return sanitizeSettings(undefined);
-    try {
-      const raw = this.storage.getItem(this.storageKey);
-      if (!raw) return sanitizeSettings(undefined);
-      return sanitizeSettings(JSON.parse(raw));
-    } catch {
-      return sanitizeSettings(undefined);
+    const storage = this.storage;
+    if (!storage) return sanitizeSettings(undefined);
+    for (const key of [this.storageKey, ...this.legacyKeys]) {
+      try {
+        const raw = storage.getItem(key);
+        if (!raw) continue;
+        // The sanitizer migrates renamed fields, so an older payload is simply read and then
+        // written back under the current key by the next update.
+        return sanitizeSettings(JSON.parse(raw));
+      } catch {
+        // Corrupt entry: fall through to the next candidate, then to defaults.
+      }
     }
+    return sanitizeSettings(undefined);
   }
 
   get current(): Readonly<Settings> {

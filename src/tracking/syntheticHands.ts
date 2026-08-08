@@ -23,6 +23,8 @@ export interface SyntheticHandOptions {
   score?: number;
   /** Relative depth written to every landmark. */
   z?: number;
+  /** 0 = flat open hand (the bare template), 1 = closed fist. Drives the openness reading. */
+  curl?: number;
 }
 
 /**
@@ -53,17 +55,51 @@ const TEMPLATE: readonly (readonly [number, number])[] = [
   [0.38, -0.4], // 20 pinky tip
 ];
 
+/**
+ * Which knuckle each finger joint curls towards, and how far along the finger it sits.
+ *
+ * Curling a finger is modelled as pulling each joint towards its own MCP knuckle, more
+ * strongly the further out the joint is. That is not anatomically exact — a real finger
+ * folds over itself — but it reproduces the property the app actually measures: the
+ * fingertips end up next to the knuckles when the hand closes.
+ */
+const CURL_TARGETS: Readonly<Record<number, readonly [number, number]>> = {
+  6: [5, 0.45],
+  7: [5, 0.75],
+  8: [5, 0.95],
+  10: [9, 0.45],
+  11: [9, 0.75],
+  12: [9, 0.95],
+  14: [13, 0.45],
+  15: [13, 0.75],
+  16: [13, 0.95],
+  18: [17, 0.45],
+  19: [17, 0.75],
+  20: [17, 0.95],
+};
+
+/** Template point `index`, with `curl` applied. */
+function curledTemplatePoint(index: number, curl: number): readonly [number, number] {
+  const point = TEMPLATE[index] ?? [0, 0];
+  const target = CURL_TARGETS[index];
+  if (!target || curl <= 0) return point;
+  const anchor = TEMPLATE[target[0]] ?? [0, 0];
+  const t = Math.min(1, Math.max(0, curl)) * target[1];
+  return [point[0] + (anchor[0] - point[0]) * t, point[1] + (anchor[1] - point[1]) * t];
+}
+
 /** Build one synthetic hand in image-normalized space. */
 export function synthesizeHand(options: SyntheticHandOptions): HandLandmarkSample {
   const scale = options.scale ?? 0.22;
   const rotation = options.rotation ?? 0;
   const z = options.z ?? 0;
+  const curl = options.curl ?? 0;
   const cos = Math.cos(rotation);
   const sin = Math.sin(rotation);
 
   const landmarks: NormalizedLandmark[] = [];
   for (let i = 0; i < LANDMARK_COUNT; i += 1) {
-    const point = TEMPLATE[i] ?? [0, 0];
+    const point = curledTemplatePoint(i, curl);
     const ox = point[0] * scale;
     const oy = point[1] * scale;
     landmarks.push({

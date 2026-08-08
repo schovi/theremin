@@ -4,7 +4,12 @@
  * The shell owns no application state. It renders three stacked layers — camera video,
  * transparent overlay canvas, chrome — and projects the view models it is handed. The only
  * private state it keeps is presentational: whether the settings drawer is open, whether the
- * reset button is armed, and per-element caches so the per-frame setters can skip DOM writes.
+ * secondary transport row is expanded, whether the reset button is armed, and per-element
+ * caches so the per-frame setters can skip DOM writes.
+ *
+ * The settings drawer is deliberately two-tier. Everything a first-time player needs is
+ * plain language and three or four choices wide; the exact numbers that used to be the whole
+ * panel still exist, one disclosure down, for anyone who wants them.
  */
 
 import './styles.css';
@@ -12,12 +17,13 @@ import './styles.css';
 import { STATE_COPY } from '../app/AppStateMachine';
 import type { AppErrorInfo, AppState } from '../app/AppStateMachine';
 import { DEFAULT_SETTINGS, SETTINGS_LIMITS } from '../app/settings';
-import type { PlacementSettings, Settings } from '../app/settings';
+import type { PlacementSettings, Settings, VibratoMode } from '../app/settings';
 import { classNames, el, formatHz, formatMs, svgIcon } from './dom';
 import type { ElChild, IconName } from './dom';
 import type {
   CalibrationViewModel,
   DiagnosticsSnapshot,
+  HandTag,
   LiveReadout,
   UiCallbacks,
   UiCapabilities,
@@ -110,6 +116,11 @@ function setPressed(button: HTMLButtonElement, pressed: boolean): void {
   button.setAttribute('aria-pressed', pressed ? 'true' : 'false');
 }
 
+/** For the two buttons that reveal another region rather than toggling a state. */
+function setExpanded(button: HTMLButtonElement, expanded: boolean): void {
+  button.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+}
+
 /**
  * A single text slot that only touches the DOM when its value actually changes.
  * `format` runs on change only, so the per-frame path allocates nothing while values hold.
@@ -139,7 +150,9 @@ interface Btn {
 
 function makeButton(testid: string, text: string, icon: IconName | null, extra?: string): Btn {
   const label = sp('btn__label', text);
-  const attrs = { type: 'button' };
+  // The label is visually hidden on the compact rows, so the accessible name has to survive
+  // independently of it.
+  const attrs = { type: 'button', title: text, 'aria-label': text };
   const cls = classNames('btn', extra);
   const button = el('button', { testid, class: cls, attrs }, icon && svgIcon(icon), label);
   return { button, label };
@@ -147,7 +160,8 @@ function makeButton(testid: string, text: string, icon: IconName | null, extra?:
 
 // --- settings drawer field factories -----------------------------------------
 // The test id doubles as the element id, so every label/control pair is associated by
-// construction and there is only one string to keep in sync.
+// construction and there is only one string to keep in sync. Every field can carry a hint:
+// one plain-language sentence saying what the control does to the sound or the feel.
 
 interface Field {
   row: HTMLElement;
@@ -159,21 +173,35 @@ interface RangeField extends Field {
 interface SegmentField {
   row: HTMLElement;
   inputs: readonly HTMLInputElement[];
+  hint: HTMLElement | null;
 }
 
-function checkField(testid: string, text: string): Field {
+function hintNode(text: string | undefined): HTMLElement | null {
+  return text === undefined ? null : el('p', { class: 'field__hint', text });
+}
+
+function checkField(testid: string, text: string, hint?: string): Field {
   const input = el('input', { id: testid, testid, class: 'check', attrs: { type: 'checkbox' } });
   const row = el('label', { class: 'field field--check', attrs: { for: testid } });
   row.append(input, sp('field__label', text));
-  return { row, input };
+  const note = hintNode(hint);
+  if (!note) return { row, input };
+  return { row: div('field__group', row, note), input };
 }
 
-function rangeField(testid: string, text: string, bounds: Bounds, step: number): RangeField {
+function rangeField(
+  testid: string,
+  text: string,
+  bounds: Bounds,
+  step: number,
+  hint?: string,
+): RangeField {
   const attrs = { type: 'range', min: bounds.min, max: bounds.max, step };
   const input = el('input', { id: testid, testid, class: 'range', attrs });
   const output = el('output', { class: 'field__value', attrs: { for: testid } });
   const label = el('label', { class: 'field__label', text, attrs: { for: testid } });
-  return { row: div('field field--range', label, output, input), input, output };
+  const row = div('field field--range', label, output, input, hintNode(hint));
+  return { row, input, output };
 }
 
 function numberField(testid: string, text: string, bounds: Bounds, suffix: string): Field {
@@ -188,6 +216,7 @@ function segmentField(
   testid: string,
   text: string,
   options: readonly { value: string; label: string }[],
+  hint?: string,
 ): SegmentField {
   const items = options.map((option) => {
     const id = `${testid}-${option.value}`;
@@ -198,8 +227,60 @@ function segmentField(
   });
   const legend = el('legend', { class: 'field__label', text });
   const segment = div('segment', ...items.map((item) => item.wrap));
-  const row = el('fieldset', { class: 'field field--segment', testid }, legend, segment);
-  return { row, inputs: items.map((item) => item.input) };
+  const note = hintNode(hint);
+  const row = el('fieldset', { class: 'field field--segment', testid }, legend, segment, note);
+  return { row, inputs: items.map((item) => item.input), hint: note };
+}
+
+/**
+ * Named pitch ranges, so choosing where the instrument sings does not require knowing that
+ * 110 Hz is an A. The exact numbers are still there under Advanced.
+ */
+const PITCH_PRESETS: readonly { value: string; label: string; min: number; max: number }[] = [
+  { value: 'low', label: 'Warm', min: 65, max: 1046 },
+  { value: 'standard', label: 'Classic', min: 110, max: 1760 },
+  { value: 'wide', label: 'Wide', min: 82, max: 2637 },
+  { value: 'bright', label: 'Bright', min: 220, max: 3520 },
+];
+
+/** Named smoothing amounts. Higher smoothing is steadier but arrives a few ms later. */
+const RESPONSE_PRESETS: readonly { value: string; label: string; smoothing: number }[] = [
+  { value: 'quick', label: 'Quick', smoothing: 0.25 },
+  { value: 'balanced', label: 'Balanced', smoothing: 0.5 },
+  { value: 'steady', label: 'Steady', smoothing: 0.78 },
+];
+
+const VIBRATO_OPTIONS: readonly { value: VibratoMode; label: string }[] = [
+  { value: 'off', label: 'Off' },
+  { value: 'gentle', label: 'Gentle' },
+  { value: 'rich', label: 'Rich' },
+  { value: 'hand', label: 'Open hand' },
+];
+
+const SHORTCUTS: readonly [string, string][] = [
+  ['Space', 'Start or stop'],
+  ['M', 'Mute'],
+  ['S', 'Swap hands'],
+  ['C', 'Calibrate'],
+  ['D', 'Diagnostics'],
+  ['Esc', 'Close panels'],
+];
+
+/** Which preset, if any, the current settings correspond to. '' means a custom value. */
+function pitchPresetOf(settings: Readonly<Settings>): string {
+  const match = PITCH_PRESETS.find(
+    (preset) =>
+      Math.abs(preset.min - settings.minFrequency) < 0.5 &&
+      Math.abs(preset.max - settings.maxFrequency) < 0.5,
+  );
+  return match?.value ?? '';
+}
+
+function responsePresetOf(settings: Readonly<Settings>): string {
+  const match = RESPONSE_PRESETS.find(
+    (preset) => Math.abs(preset.smoothing - settings.smoothing) < 0.02,
+  );
+  return match?.value ?? '';
 }
 
 export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): UiShell {
@@ -228,7 +309,19 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
     testid: 'scene-canvas',
     attrs: ariaHidden,
   });
-  const stage = el('div', { class: 'stage', testid: 'stage' }, video, canvas);
+  const handTagNodes: Record<HandTag['role'], HTMLElement> = {
+    pitch: el('span', { class: 'handtag handtag--pitch', testid: 'hand-tag-pitch', text: 'Pitch' }),
+    volume: el('span', {
+      class: 'handtag handtag--volume',
+      testid: 'hand-tag-volume',
+      text: 'Volume',
+    }),
+  };
+  handTagNodes.pitch.hidden = true;
+  handTagNodes.volume.hidden = true;
+  const tagLayer = div('stage__tags', handTagNodes.pitch, handTagNodes.volume);
+  tagLayer.setAttribute('aria-hidden', 'true');
+  const stage = el('div', { class: 'stage', testid: 'stage' }, video, canvas, tagLayer);
 
   // --- readout ---------------------------------------------------------------
   const noteEl = el('span', { class: 'readout__note', testid: 'note-name', text: '—' });
@@ -237,6 +330,9 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
   const freqEl = el('span', { class: 'readout__hz', testid: 'frequency-value', text: '0.0' });
   const volumeEl = el('span', { class: 'readout__vol', testid: 'volume-value', text: '0' });
   const meter = div('meter', el('i', { class: 'meter__fill' }));
+  const vibratoMeter = div('meter meter--vibrato', el('i', { class: 'meter__fill' }));
+  const vibratoRow = div('readout__row readout__row--meter readout__row--vibrato', vibratoMeter);
+  vibratoRow.append(sp('readout__tag', 'vibrato'));
   const pitchPill = el('span', { class: 'pill pill--pitch', testid: 'pitch-hand-pill' });
   const volumePill = el('span', { class: 'pill pill--volume', testid: 'volume-hand-pill' });
   const handCountEl = el('span', { class: 'readout__count', testid: 'hand-count', text: '0' });
@@ -254,6 +350,7 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
     div('readout__top', noteEl, div('readout__tune', centsEl, unit('cents'), tuner)),
     div('readout__row', freqEl, unit('Hz')),
     div('readout__row readout__row--meter', meter, volumeEl, unit('%')),
+    vibratoRow,
     div(
       'readout__pills',
       pitchPill,
@@ -296,34 +393,48 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
   );
 
   // --- transport -------------------------------------------------------------
-  const startBtn = makeButton('start-instrument', 'Start instrument', 'play', 'btn--primary');
+  // Two rows: the four things a player reaches for mid-performance, and everything else
+  // behind one disclosure. A row of eleven equal buttons is a menu, not an instrument.
+  const startBtn = makeButton('start-instrument', 'Start', 'play', 'btn--primary');
+  // The one button that keeps its words on a phone keeps only the first of them.
+  startBtn.label.append(sp('btn__label-rest', ' instrument'));
+  startBtn.button.title = 'Start instrument';
+  startBtn.button.setAttribute('aria-label', 'Start instrument');
   const stopBtn = makeButton('stop-instrument', 'Stop', 'stop');
   const muteBtn = makeButton('mute-toggle', 'Mute', 'sound');
+  const swapBtn = makeButton('swap-hands', 'Swap hands', 'swap');
+  const settingsBtn = makeButton('settings-toggle', 'Settings', 'gear');
+  const moreBtn = makeButton('more-toggle', 'More', 'dots');
+
   const switchBtn = makeButton('switch-camera', 'Switch camera', 'camera');
   const repositionBtn = makeButton('reposition', 'Reposition', 'move', 'needs-model');
   const calibrateBtn = makeButton('calibrate', 'Calibrate', 'target', 'needs-model');
-  const swapBtn = makeButton('swap-hands', 'Swap hands', 'swap');
-  const settingsBtn = makeButton('settings-toggle', 'Settings', 'gear');
   const diagBtn = makeButton('diagnostics-toggle', 'Diagnostics', 'gauge');
   const xrBtn = makeButton('enter-xr', 'Enter AR', 'cube');
   const resetBtn = makeButton('reset-all', 'Reset', 'reset');
 
-  const transportOrder = [
-    startBtn,
-    stopBtn,
-    muteBtn,
-    switchBtn,
-    repositionBtn,
-    calibrateBtn,
-    swapBtn,
-    settingsBtn,
-    diagBtn,
-    resetBtn,
-  ];
   const transport = el(
     'nav',
     { class: 'transport surface', testid: 'transport', attrs: { 'aria-label': 'Instrument' } },
-    ...transportOrder.map((entry) => entry.button),
+    startBtn.button,
+    stopBtn.button,
+    muteBtn.button,
+    swapBtn.button,
+    settingsBtn.button,
+    moreBtn.button,
+  );
+  const transportMore = el(
+    'nav',
+    {
+      class: 'transport transport--more surface',
+      testid: 'transport-more',
+      attrs: { 'aria-label': 'More controls' },
+    },
+    switchBtn.button,
+    repositionBtn.button,
+    calibrateBtn.button,
+    diagBtn.button,
+    resetBtn.button,
   );
 
   // --- placement hint (non-blocking: it must never cover the stage) ----------
@@ -390,27 +501,63 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
 
   // --- settings drawer -------------------------------------------------------
   const lim = SETTINGS_LIMITS;
-  const fSwapHands = checkField('setting-swap-hands', 'Swap pitch and volume hands');
+  const fMasterVolume = rangeField('setting-master-volume', 'Volume', UNIT_RANGE, 0.01);
+  const fVibrato = segmentField(
+    'setting-vibrato',
+    'Vibrato',
+    VIBRATO_OPTIONS,
+    'Open hand: spread the fingers of your pitch hand to make the note sing, close them into ' +
+      'a fist for a flat, pure tone.',
+  );
+  const fPitchPreset = segmentField(
+    'setting-pitch-range',
+    'Pitch range',
+    PITCH_PRESETS.map((preset) => ({ value: preset.value, label: preset.label })),
+    'How high and low the instrument can sing.',
+  );
+  const fResponse = segmentField(
+    'setting-response',
+    'Response',
+    RESPONSE_PRESETS.map((preset) => ({ value: preset.value, label: preset.label })),
+    'Steady irons out shaky hands; quick follows every twitch.',
+  );
+  const fSensitivity = rangeField(
+    'setting-sensitivity',
+    'Movement range',
+    lim.sensitivity,
+    0.05,
+    'Low means big arm movements, high means small wrist movements.',
+  );
+  const fSwapHands = checkField(
+    'setting-swap-hands',
+    'Swap pitch and volume hands',
+    'Use this if the instrument has picked the wrong hand for the wrong job.',
+  );
+  const fSkeleton = checkField(
+    'setting-show-skeleton',
+    'Show hand skeleton',
+    'Draws what the camera sees, coloured by the job each hand is doing.',
+  );
+  const fMirror = checkField('setting-mirror-preview', 'Mirror preview');
+  const fReducedMotion = checkField('setting-reduced-motion', 'Reduced motion');
+
   const fInvertPitch = checkField('setting-invert-pitch', 'Invert pitch');
   const fInvertVolume = checkField('setting-invert-volume', 'Invert volume');
   const fControlPoint = segmentField('setting-control-point', 'Control point', [
     { value: 'palm', label: 'Palm' },
     { value: 'indexTip', label: 'Index tip' },
   ]);
-  const fSensitivity = rangeField('setting-sensitivity', 'Sensitivity', lim.sensitivity, 0.05);
   const fSmoothing = rangeField('setting-smoothing', 'Smoothing', UNIT_RANGE, 0.01);
   const fMinFreq = numberField('setting-min-frequency', 'Minimum pitch', lim.frequency, 'Hz');
   const fMaxFreq = numberField('setting-max-frequency', 'Maximum pitch', lim.frequency, 'Hz');
-  const fMasterVolume = rangeField('setting-master-volume', 'Master volume', UNIT_RANGE, 0.01);
-  const fVibrato = checkField('setting-vibrato', 'Vibrato');
+  const fVibratoRate = rangeField('setting-vibrato-rate', 'Vibrato speed', lim.vibratoRate, 0.1);
+  const fVibratoDepth = rangeField('setting-vibrato-depth', 'Vibrato depth', lim.vibratoDepth, 1);
   const fCapture = segmentField('setting-capture-height', 'Capture resolution', [
     { value: '360', label: '360p' },
     { value: '480', label: '480p' },
     { value: '720', label: '720p' },
   ]);
-  const fMirror = checkField('setting-mirror-preview', 'Mirror preview');
-  const fLandmarks = checkField('setting-show-landmarks', 'Show hand landmarks');
-  const fReducedMotion = checkField('setting-reduced-motion', 'Reduced motion');
+  const fDiagnostics = checkField('setting-show-diagnostics', 'Show diagnostics panel');
   const fScale = rangeField('setting-placement-scale', 'Instrument scale', lim.scale, 0.01);
   const fRotationY = rangeField('setting-rotation-y', 'Turn (yaw)', lim.rotation, 0.01);
   const fRotationX = rangeField('setting-rotation-x', 'Tilt (pitch)', lim.rotation, 0.01);
@@ -418,6 +565,35 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
   const drawerClose = makeButton('settings-close', 'Close settings', 'close', 'btn--icon');
   const group = (title: string, ...rows: HTMLElement[]): HTMLElement =>
     el('section', { class: 'group' }, el('h3', { class: 'section__title', text: title }), ...rows);
+
+  const shortcutList = el(
+    'dl',
+    { class: 'shortcuts' },
+    ...SHORTCUTS.flatMap(([key, description]) => [
+      el('dt', { text: key }),
+      el('dd', { text: description }),
+    ]),
+  );
+
+  const advanced = el(
+    'details',
+    { class: 'group group--advanced', testid: 'settings-advanced' },
+    el('summary', { class: 'section__title', text: 'Advanced' }),
+    fInvertPitch.row,
+    fInvertVolume.row,
+    fControlPoint.row,
+    fSmoothing.row,
+    fMinFreq.row,
+    fMaxFreq.row,
+    fVibratoRate.row,
+    fVibratoDepth.row,
+    fCapture.row,
+    fDiagnostics.row,
+    el('h4', { class: 'section__title', text: 'Placement fine-tune' }),
+    fScale.row,
+    fRotationY.row,
+    fRotationX.row,
+  );
 
   const drawer = el(
     'aside',
@@ -431,12 +607,11 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
       el('h2', { id: 'settings-title', class: 'section__heading', text: 'Settings' }),
       drawerClose.button,
     ),
-    group('Hands', fSwapHands.row, fInvertPitch.row, fInvertVolume.row, fControlPoint.row),
-    group('Response', fSensitivity.row, fSmoothing.row),
-    group('Sound', fMinFreq.row, fMaxFreq.row, fMasterVolume.row, fVibrato.row),
-    group('Camera', fCapture.row, fMirror.row),
-    group('Display', fLandmarks.row, fReducedMotion.row),
-    group('Placement fine-tune', fScale.row, fRotationY.row, fRotationX.row),
+    group('Sound', fMasterVolume.row, fVibrato.row, fPitchPreset.row),
+    group('Playing', fResponse.row, fSensitivity.row, fSwapHands.row),
+    group('View', fSkeleton.row, fMirror.row, fReducedMotion.row),
+    advanced,
+    group('Keyboard', shortcutList),
   );
 
   // --- modal overlay ---------------------------------------------------------
@@ -454,6 +629,13 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
   const introPanel = el(
     'div',
     { class: 'panel__section', testid: 'intro-panel' },
+    el(
+      'ol',
+      { class: 'panel__steps' },
+      el('li', { text: 'Stand about an arm’s length from the camera.' }),
+      el('li', { text: 'Right hand near the upright antenna sets the pitch.' }),
+      el('li', { text: 'Left hand near the loop sets the volume — further away is louder.' }),
+    ),
     el('p', { class: 'panel__privacy', text: PRIVACY_TEXT }),
     el('p', { class: 'panel__note', text: MICROPHONE_TEXT }),
     div('panel__actions', enableCamera.button),
@@ -502,7 +684,7 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
     readout,
     diagnostics,
     div('chrome__centre', noHandsBadge),
-    div('chrome__bottom', hintBar, calibration, transport),
+    div('chrome__bottom', hintBar, calibration, transportMore, transport),
     drawer,
     toast,
   );
@@ -522,6 +704,7 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
   };
   let calibrationModel: Readonly<CalibrationViewModel> | null = null;
   let drawerOpen = false;
+  let moreOpen = false;
   let resetTimer: number | null = null;
   let toastTimer: number | null = null;
 
@@ -530,6 +713,11 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
   const asFixed2 = (value: number): string => value.toFixed(2);
   const asPercent = (value: number): string => `${Math.round(value * 100)}%`;
   const asDegrees = (value: number): string => `${Math.round((value * 180) / Math.PI)} deg`;
+  const asHz = (value: number): string => `${value.toFixed(1)} Hz`;
+  const asCents = (value: number): string => `${Math.round(value)} cents`;
+  // "1.35" tells a player nothing about how far they will have to move their arm.
+  const asReach = (value: number): string =>
+    value <= 0.7 ? 'Arm-sized' : value >= 1.6 ? 'Wrist-sized' : 'Medium';
 
   const bindCheck = (field: Field, key: SettingKey<boolean>): void => {
     on(field.input, 'change', () => callbacks.onSettingChange(key, field.input.checked));
@@ -606,13 +794,15 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
   bindCheck(fSwapHands, 'swapHands');
   bindCheck(fInvertPitch, 'invertPitch');
   bindCheck(fInvertVolume, 'invertVolume');
-  bindCheck(fVibrato, 'vibrato');
   bindCheck(fMirror, 'mirrorPreview');
-  bindCheck(fLandmarks, 'showLandmarks');
+  bindCheck(fSkeleton, 'showSkeleton');
   bindCheck(fReducedMotion, 'reducedMotion');
-  bindSetting(fSensitivity, 'sensitivity');
+  bindCheck(fDiagnostics, 'showDiagnostics');
+  bindSetting(fSensitivity, 'sensitivity', asReach);
   bindSetting(fSmoothing, 'smoothing');
   bindSetting(fMasterVolume, 'masterVolume', asPercent);
+  bindSetting(fVibratoRate, 'vibratoRate', asHz);
+  bindSetting(fVibratoDepth, 'vibratoDepth', asCents);
   bindNumber(fMinFreq, 'minFrequency');
   bindNumber(fMaxFreq, 'maxFrequency');
   bindPlacement(fScale, 'scale');
@@ -629,6 +819,33 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
     (value) =>
       callbacks.onSettingChange('captureHeight', Number(value) as Settings['captureHeight']),
   );
+  bindSegment(
+    fVibrato,
+    (next) => next.vibratoMode,
+    (value) => callbacks.onSettingChange('vibratoMode', value as VibratoMode),
+  );
+  bindSegment(fPitchPreset, pitchPresetOf, (value) => {
+    const preset = PITCH_PRESETS.find((entry) => entry.value === value);
+    // Both ends in one patch: applied separately, the sanitizer would see a moment where the
+    // new minimum sits above the old maximum and correct one of them out from under us.
+    if (preset) callbacks.onSettingsPatch({ minFrequency: preset.min, maxFrequency: preset.max });
+  });
+  bindSegment(fResponse, responsePresetOf, (value) => {
+    const preset = RESPONSE_PRESETS.find((entry) => entry.value === value);
+    if (preset) callbacks.onSettingChange('smoothing', preset.smoothing);
+  });
+
+  // The pitch-range hint doubles as the readout of what the preset actually chose, so the
+  // exact numbers are never hidden — just not in the way.
+  const pitchHint = fPitchPreset.hint;
+  syncers.push((next) => {
+    if (!pitchHint) return;
+    setText(
+      pitchHint,
+      `${Math.round(next.minFrequency)} Hz to ${Math.round(next.maxFrequency)} Hz — ` +
+        'how high and low the instrument can sing.',
+    );
+  });
 
   // --- wiring ----------------------------------------------------------------
   const disarmReset = (): void => {
@@ -640,7 +857,14 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
 
   const toggleDrawer = (open: boolean): void => {
     drawerOpen = open;
+    if (open) moreOpen = false;
     callbacks.onToggleSettings();
+    refresh();
+  };
+
+  const toggleMore = (open: boolean): void => {
+    moreOpen = open;
+    if (open) drawerOpen = false;
     refresh();
   };
 
@@ -652,6 +876,7 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
   on(calibrateBtn.button, 'click', () => callbacks.onStartCalibration());
   on(swapBtn.button, 'click', () => callbacks.onSwapHands());
   on(settingsBtn.button, 'click', () => toggleDrawer(!drawerOpen));
+  on(moreBtn.button, 'click', () => toggleMore(!moreOpen));
   on(drawerClose.button, 'click', () => toggleDrawer(false));
   on(diagBtn.button, 'click', () => callbacks.onToggleDiagnostics());
   on(xrBtn.button, 'click', () => (caps.xrActive ? callbacks.onExitXr() : callbacks.onEnterXr()));
@@ -673,6 +898,53 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
     resetBtn.button.setAttribute('data-armed', 'true');
     resetTimer = window.setTimeout(disarmReset, RESET_ARM_MS);
   });
+
+  /**
+   * Keyboard shortcuts.
+   *
+   * Playing needs both hands in the air, so the transport has to be reachable without
+   * aiming at anything. Everything here is a single unmodified key, ignored while a form
+   * control has focus so typing a frequency never starts the instrument.
+   */
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    const target = event.target as HTMLElement | null;
+    const tag = target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+      // Escape still has to work from inside the drawer.
+      if (event.key !== 'Escape') return;
+    }
+    if (event.key === 'Escape') {
+      if (drawerOpen) toggleDrawer(false);
+      else if (moreOpen) toggleMore(false);
+      return;
+    }
+    if (!CHROME_STATES.has(state)) return;
+
+    switch (event.key.toLowerCase()) {
+      case ' ':
+        if (caps.audioRunning) callbacks.onStopInstrument();
+        else callbacks.onStartInstrument();
+        break;
+      case 'm':
+        callbacks.onToggleMute();
+        break;
+      case 's':
+        callbacks.onSwapHands();
+        break;
+      case 'c':
+        if (caps.modelReady) callbacks.onStartCalibration();
+        break;
+      case 'd':
+        callbacks.onToggleDiagnostics();
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+  };
+  document.addEventListener('keydown', onKeyDown);
+  cleanups.push(() => document.removeEventListener('keydown', onKeyDown));
 
   // --- derived rendering (everything that is not per-frame) ------------------
   function refresh(): void {
@@ -703,22 +975,30 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
 
     readout.hidden = !chromeVisible;
     transport.hidden = !chromeVisible;
+    transportMore.hidden = !(chromeVisible && moreOpen);
     hintBar.hidden = state !== 'placement';
     noHandsBadge.hidden = state !== 'noHands';
     calibration.hidden = state !== 'calibrating' && calibrationModel === null;
     diagnostics.hidden = !(chromeVisible && settings.showDiagnostics);
     drawer.hidden = !(chromeVisible && drawerOpen);
+    tagLayer.hidden = !chromeVisible;
+    vibratoRow.hidden = settings.vibratoMode !== 'hand';
 
     startBtn.button.hidden = caps.audioRunning;
     stopBtn.button.hidden = !caps.audioRunning;
     switchBtn.button.disabled = !caps.canSwitchCamera;
     setText(muteBtn.label, settings.muted ? 'Unmute' : 'Mute');
+    muteBtn.button.title = settings.muted ? 'Unmute' : 'Mute';
     setPressed(muteBtn.button, settings.muted);
     setPressed(settingsBtn.button, drawerOpen);
+    setPressed(moreBtn.button, moreOpen);
+    setExpanded(settingsBtn.button, drawerOpen);
+    setExpanded(moreBtn.button, moreOpen);
     setPressed(diagBtn.button, settings.showDiagnostics);
+    setPressed(swapBtn.button, settings.swapHands);
 
     if (caps.xrAvailable) {
-      if (!xrBtn.button.isConnected) transport.insertBefore(xrBtn.button, resetBtn.button);
+      if (!xrBtn.button.isConnected) transportMore.insertBefore(xrBtn.button, resetBtn.button);
       setText(xrBtn.label, caps.xrActive ? 'Exit AR' : 'Enter AR');
       setPressed(xrBtn.button, caps.xrActive);
     } else {
@@ -747,6 +1027,7 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
   const cSamples = cell(calibSamples, (v) => `${v} samples`);
   let lastTune = Number.NaN;
   let lastLevel = -1;
+  let lastVibrato = -1;
   let lastPitchHand: boolean | null = null;
   let lastVolumeHand: boolean | null = null;
   let lastSounding: boolean | null = null;
@@ -754,6 +1035,8 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
   let lastHeight = -1;
   let lastProgress = -1;
   let lastCanAdvance: boolean | null = null;
+  const lastTagPosition: Record<HandTag['role'], string> = { pitch: '', volume: '' };
+  const seenTags = new Set<HandTag['role']>();
 
   const surfaces: UiSurfaces = { root, video, canvas, stage };
   refresh();
@@ -796,6 +1079,11 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
         lastLevel = volume;
         meter.style.setProperty('--level', (volume / 100).toFixed(2));
       }
+      const vibrato = Math.round(clamp(next.vibrato, 0, 1) * 100);
+      if (vibrato !== lastVibrato) {
+        lastVibrato = vibrato;
+        vibratoMeter.style.setProperty('--level', (vibrato / 100).toFixed(2));
+      }
       if (next.pitchHandPresent !== lastPitchHand) {
         lastPitchHand = next.pitchHandPresent;
         pitchPill.classList.toggle('is-missing', !next.pitchHandPresent);
@@ -809,6 +1097,28 @@ export function createUiShell(container: HTMLElement, callbacks: UiCallbacks): U
       if (next.sounding !== lastSounding) {
         lastSounding = next.sounding;
         readout.classList.toggle('is-sounding', next.sounding);
+      }
+    },
+
+    setHandTags(tags: readonly HandTag[]): void {
+      seenTags.clear();
+      for (const tag of tags) {
+        const node = handTagNodes[tag.role];
+        if (!node) continue;
+        seenTags.add(tag.role);
+        // Rounded to a tenth of a percent: sub-pixel churn would rewrite style every frame
+        // for no visible difference.
+        const position = `${(tag.u * 100).toFixed(1)}%,${(tag.v * 100).toFixed(1)}%`;
+        if (lastTagPosition[tag.role] !== position) {
+          lastTagPosition[tag.role] = position;
+          node.style.setProperty('--x', `${(tag.u * 100).toFixed(1)}%`);
+          node.style.setProperty('--y', `${(tag.v * 100).toFixed(1)}%`);
+        }
+        if (node.hidden) node.hidden = false;
+      }
+      for (const role of ['pitch', 'volume'] as const) {
+        const node = handTagNodes[role];
+        if (!seenTags.has(role) && !node.hidden) node.hidden = true;
       }
     },
 

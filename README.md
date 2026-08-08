@@ -3,6 +3,10 @@
 A browser-based augmented theremin. Point your camera at yourself, raise both hands, and play
 a real theremin in the air — one hand controls pitch, the other controls volume.
 
+A glowing **skeleton** is drawn over each hand, coloured and labelled with the job it is
+doing, so you can always see what the instrument sees. Spreading the fingers of your pitch
+hand opens up the **vibrato**; closing them into a fist flattens the note again.
+
 Everything runs on-device: camera frames are processed locally by MediaPipe's hand landmarker
 and never leave the browser. There is no server, no upload, and no microphone access.
 
@@ -136,22 +140,45 @@ label is frequently wrong on a mirrored preview. `HandIdentityTracker` therefore
 1. converts landmarks into screen space,
 2. matches detections to existing tracks by _predicted_ position — the last raw measurement
    plus velocity, deliberately not the filtered estimate, because the filter's lag is enough
-   to mismatch two hands mid-crossing — solving the 2×2 assignment exactly, with handedness
-   as a weak tie-break only,
-3. smooths each control point with a One Euro filter,
+   to mismatch two hands mid-crossing — solving the 2×2 assignment exactly. Two secondary
+   cues break near-ties that position alone would decide by coin flip: a running **vote**
+   over the model's handedness labels (never a single frame's label, which flips constantly
+   on a mirrored preview) and the hand's apparent **size**. Both are weighted far below the
+   distances hands normally keep from each other, so neither can outvote a clear positional
+   match,
+3. smooths every landmark, and each control point, with a One Euro filter,
 4. coasts an unmatched track for 700 ms before retiring it.
 
-`ThereminController` then assigns roles by **proximity to the antennas**, exactly like a real
-instrument: whichever hand is nearer the vertical pitch antenna is the pitch hand. That is
-immune to mirroring confusion. The assignment is sticky, so pitch and volume never trade
-places when the hands cross or one blinks out. A **Swap hands** control forces the opposite
-assignment.
+### Which hand does what
+
+Nothing disrupts playing more than pitch and volume swapping mid-note, so `ThereminController`
+decides in three layers:
+
+1. **Sticky.** A hand keeps its role for as long as the tracker keeps its identity. Crossing
+   your hands, or losing one for a moment, changes nothing.
+2. **Side, on re-acquisition.** A hand that appears with no history takes the role belonging
+   to the side of the instrument it is on — measured as a projection onto the axis between
+   the two antennas, not as "which antenna is nearest", which flips on tiny movements when a
+   hand is roughly equidistant. Walking out of frame and back gives the same answer twice.
+3. **A slow safety net.** If both hands are visibly on the wrong sides — more than a palm's
+   width past each other — and stay there for 900 ms, the roles are exchanged and a toast
+   says so. That recovers from a genuine tracking mix-up, or from raising your hands in the
+   wrong order, without ever flickering: no crossing gesture lasts long enough to trip it.
+
+A **Swap hands** control (or the <kbd>S</kbd> key) forces the opposite assignment for anyone
+who wants it the other way round.
 
 ### Smoothing, grace and fades
 
 Control points are filtered with a **One Euro filter** (velocity-aware: heavy filtering when
-the hand is still, light filtering when it moves fast). The smoothing slider maps to the
-filter's cutoff; the default favours immediacy over visual perfection.
+the hand is still, light filtering when it moves fast). The **Response** control maps to the
+filter's cutoff — Quick, Balanced or Steady — and the exact number is still on the smoothing
+slider under Advanced.
+
+Two filter strengths run side by side. The control point drives the note and has to stay
+responsive; the drawn skeleton and the openness reading only have to look steady, so they get
+a softer cutoff. Nobody hears a fingertip arriving two frames late, but everybody sees it
+shimmering.
 
 When a hand disappears:
 
@@ -175,7 +202,8 @@ oscillator bank -> timbre mix -> low-pass filter -> amplitude gain
 
 - A custom `PeriodicWave` (strong fundamental, soft 2nd/3rd partials, a whisper of the 5th),
   a slightly detuned triangle for thickness, and a quiet sine an octave down for body.
-- Optional vibrato LFO on the oscillators' `detune`.
+- A vibrato LFO on every oscillator's `detune`. Depth is in **cents**, not Hz, so the wobble
+  is the same musical interval at the bottom and the top of the range.
 - Low-pass cutoff tracks the fundamental so the timbre stays consistent across the range.
 - Oscillators start once and never stop while the instrument is active; all articulation is
   gain, so there are no restart clicks.
@@ -186,6 +214,23 @@ oscillator bank -> timbre mix -> low-pass filter -> amplitude gain
   limiter.
 - The `AudioContext` is created only from the **Start instrument** gesture and is suspended
   whenever the page is hidden.
+
+#### Vibrato
+
+| Mode          | Depth                                                      |
+| ------------- | ---------------------------------------------------------- |
+| Off           | none — a pure, glassy tone                                 |
+| Gentle        | a constant 42 % of the configured depth                    |
+| Rich          | constant, full depth                                       |
+| **Open hand** | follows the pitch hand: a fist is flat, an open hand sings |
+
+Open hand is the default and the expressive one. Openness is measured as the mean distance
+from the wrist to the four finger tips **divided by the hand's own palm length**, which is
+what makes it independent of how far the player is from the camera — an absolute measurement
+would read "closed" simply because somebody stepped back. It is filtered harder than
+position, held through detection dropouts so a blink does not flatten a held note, and
+applied through a time constant so opening a hand is heard as the vibrato blooming rather
+than as steps. Speed (1–9 Hz) and full-scale depth (0–80 cents) live under Advanced.
 
 ### Performance
 
@@ -262,7 +307,7 @@ src/
     ThereminScene.ts        renderer/scene/camera, screen-space camera convention
     ThereminModel.ts        procedural geometry: body, pitch antenna, volume loop
     InteractionZones.ts     influence rings, hand markers, hand -> antenna connectors
-    LandmarkOverlay.ts      debug hand skeleton
+    LandmarkOverlay.ts      the hand skeleton: tapered bones, glowing joints, palm web
     SpatialPlacement.ts     placement maths (pure) + pointer/pinch/wheel gestures
   audio/
     ThereminAudioEngine.ts  Web Audio graph and parameter automation
@@ -305,17 +350,61 @@ intro → requestingCamera → loadingModel → placement → calibrating → re
 
 ## Controls
 
-| Control                 | Effect                                                                                                                                                                                                                        |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Start / Stop instrument | Creates or suspends the `AudioContext`                                                                                                                                                                                        |
-| Mute                    | Master mute, ramped so it never clicks                                                                                                                                                                                        |
-| Switch camera           | Front ↔ rear, when more than one camera exists                                                                                                                                                                                |
-| Reposition              | Enters placement: drag to move, pinch/scroll to scale, two-finger twist to yaw, shift+wheel to tilt                                                                                                                           |
-| Calibrate               | Guided near/far sweep for each hand                                                                                                                                                                                           |
-| Swap hands              | Forces the opposite pitch/volume assignment                                                                                                                                                                                   |
-| Settings                | Invert pitch, invert volume, control point (palm or index fingertip), sensitivity, smoothing, min/max frequency, master volume, vibrato, capture resolution, mirroring, landmark overlay, reduced motion, placement fine-tune |
-| Diagnostics             | Toggles the performance panel                                                                                                                                                                                                 |
-| Reset                   | Restores all defaults (two-press confirm)                                                                                                                                                                                     |
+The transport is two rows deep. The four things a player reaches for mid-performance are
+always visible; everything else is behind **More**, one press away. A row of eleven equal
+buttons is a menu, not an instrument.
+
+| Row     | Control                 | Effect                                                                                              |
+| ------- | ----------------------- | --------------------------------------------------------------------------------------------------- |
+| Primary | Start / Stop instrument | Creates or suspends the `AudioContext`                                                              |
+| Primary | Mute                    | Master mute, ramped so it never clicks                                                              |
+| Primary | Swap hands              | Forces the opposite pitch/volume assignment                                                         |
+| Primary | Settings                | Opens the drawer (below)                                                                            |
+| More    | Switch camera           | Front ↔ rear, when more than one camera exists                                                      |
+| More    | Reposition              | Enters placement: drag to move, pinch/scroll to scale, two-finger twist to yaw, shift+wheel to tilt |
+| More    | Calibrate               | Guided near/far sweep for each hand                                                                 |
+| More    | Diagnostics             | Toggles the performance panel                                                                       |
+| More    | Enter AR                | Immersive AR, where the device supports it                                                          |
+| More    | Reset                   | Restores all defaults (two-press confirm)                                                           |
+
+Playing needs both hands in the air, so the transport is also reachable without aiming at
+anything. Every shortcut is a single unmodified key, ignored while a form control has focus:
+
+| Key              | Action       |
+| ---------------- | ------------ |
+| <kbd>Space</kbd> | Start / stop |
+| <kbd>M</kbd>     | Mute         |
+| <kbd>S</kbd>     | Swap hands   |
+| <kbd>C</kbd>     | Calibrate    |
+| <kbd>D</kbd>     | Diagnostics  |
+| <kbd>Esc</kbd>   | Close panels |
+
+### Settings
+
+The drawer opens on plain language and three or four choices wide; nothing has been removed
+from the app, it has been sorted into "what you change while learning" and "what you change
+once".
+
+| Group        | Controls                                                                                                                                                                              |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sound        | Volume; Vibrato (Off / Gentle / Rich / Open hand); Pitch range (Warm / Classic / Wide / Bright)                                                                                       |
+| Playing      | Response (Quick / Balanced / Steady); Movement range; Swap pitch and volume hands                                                                                                     |
+| View         | Show hand skeleton; Mirror preview; Reduced motion                                                                                                                                    |
+| **Advanced** | Invert pitch/volume, control point (palm or index fingertip), exact smoothing, exact min/max frequency, vibrato speed and depth, capture resolution, diagnostics, placement fine-tune |
+
+Every named preset writes the same underlying numbers the advanced controls expose, and the
+pitch-range hint always spells out the Hz it chose, so the two tiers never disagree.
+
+### On-screen feedback
+
+- The **hand skeleton** is drawn over the camera image in the colour of the control that hand
+  is driving — warm for pitch, cyan for volume, neutral for a hand doing neither. A hand
+  being coasted through a detection dropout fades rather than vanishing.
+- A **Pitch** / **Volume** label is pinned above each hand that is driving a control. This is
+  the whole answer to "which hand is doing what": if the instrument has guessed wrong, the
+  mistake is visible immediately and Swap hands fixes it.
+- The readout shows the note, cents off, frequency, output level, and — in Open hand mode —
+  a live vibrato meter, so the gesture is visibly registering before it is audible.
 
 ### Calibration
 
@@ -364,16 +453,22 @@ npm run verify              # everything
 fitting, mirroring order, rotation, round-trips, isotropy, degenerate inputs), pitch mapping
 (including that it really is exponential), volume mapping and the output ceiling, calibration
 range normalisation and outlier rejection, hand assignment and crossing/dropout identity,
-the hand-loss grace period and fade monotonicity, One Euro smoothing, settings sanitisation
-and persistence, the state machine's legal-transition table, the worker wire format, and
-audio-safe fallback states. Control behaviour is driven by **generated landmark sequences**
-(`src/tracking/syntheticHands.ts` + `src/tests/helpers/handSequences.ts`) so no camera is
+role re-acquisition and the wrong-sides safety net, hand openness and the vibrato modes,
+the hand-loss grace period and fade monotonicity, One Euro smoothing (including that the
+drawn skeleton really is filtered harder than the control point), settings sanitisation,
+migration from the v3 payload and persistence, the state machine's legal-transition table,
+the worker wire format, and audio-safe fallback states. Control behaviour is driven by
+**generated landmark sequences** (`src/tracking/syntheticHands.ts` +
+`src/tests/helpers/handSequences.ts`, which can curl a hand into a fist) so no camera is
 needed.
 
 **End-to-end tests (Playwright, Chromium)** run against the production build with a fake
 capture device. They verify that the app loads, the intro and privacy copy appear,
-permission-denied behaves correctly, a mocked landmark source reaches the ready state, and
-the pitch and volume readouts respond to mocked hand movement. Landmarks are injected
+permission-denied behaves correctly, a mocked landmark source reaches the ready state, the
+pitch and volume readouts respond to mocked hand movement, the hand labels appear on the
+right hands, opening the pitch hand widens the vibrato, the settings drawer opens on
+plain-language controls with the numbers one level down, and the keyboard shortcuts drive
+the transport without stealing keystrokes from form fields. Landmarks are injected
 through `window.__theremin`, a small namespaced hook that substitutes only the landmark
 _source_ — coordinate conversion, identity, smoothing, mapping and audio all run exactly as
 in production.
@@ -397,9 +492,9 @@ Everything below was run in this repository, not assumed:
 | `npm run typecheck` (3 TS projects, strict)  | clean                                                                                                                   |
 | `npm run lint`                               | clean                                                                                                                   |
 | `npm run format:check`                       | clean                                                                                                                   |
-| `npm test`                                   | 11 files, 157 tests, 624 assertion sites, all passing                                                                   |
+| `npm test`                                   | 11 files, 171 tests, all passing                                                                                        |
 | `npm run build`                              | succeeds                                                                                                                |
-| `npm run test:e2e`                           | 9 tests, all passing                                                                                                    |
+| `npm run test:e2e`                           | 13 tests, all passing                                                                                                   |
 | Real MediaPipe pipeline, production build    | model loads, classic worker starts, `MediaStreamTrackProcessor` frames flow, inference returns results (`mode: worker`) |
 | Real MediaPipe pipeline, dev server          | model loads, `mode: main-thread` via `requestVideoFrameCallback`                                                        |
 | Zero console errors and zero failed requests | confirmed in both                                                                                                       |
