@@ -24,6 +24,7 @@ import type { InferenceMode } from '../tracking/HandTracker';
 import { HandIdentityTracker } from '../tracking/HandIdentityTracker';
 import { configFromSmoothingAmount } from '../tracking/LandmarkSmoother';
 import type { HandLandmarkSample, InferenceResult, Point2, TrackedHand } from '../tracking/types';
+import { clamp01 } from '../tracking/types';
 import type { ThereminScene } from '../scene/ThereminScene';
 import type { WebXRPlacement } from '../xr/WebXRPlacement';
 import type { HandVisual } from '../scene/InteractionZones';
@@ -39,6 +40,7 @@ import type {
   CalibrationViewModel,
   CapabilityTier,
   DiagnosticsSnapshot,
+  HandTag,
   LiveReadout,
   UiCallbacks,
   UiCapabilities,
@@ -109,6 +111,18 @@ export class App implements TestHookHost {
 
   private readonly overlayHands: OverlayHand[] = [];
 
+  private readonly overlayPool: OverlayHand[] = [
+    { points: [], role: 'none', visible: false },
+    { points: [], role: 'none', visible: false },
+  ];
+
+  private readonly handTags: HandTag[] = [];
+
+  private readonly handTagPool: HandTag[] = [
+    { role: 'pitch', u: 0.5, v: 0.5 },
+    { role: 'volume', u: 0.5, v: 0.5 },
+  ];
+
   private readonly readout: LiveReadout = {
     frequency: 0,
     note: '—',
@@ -120,6 +134,8 @@ export class App implements TestHookHost {
     volumeHandPresent: false,
     handCount: 0,
     sounding: false,
+    vibrato: 0,
+    vibratoFollowsHand: false,
   };
 
   private readonly diagnostics: DiagnosticsSnapshot = {
@@ -216,7 +232,7 @@ export class App implements TestHookHost {
       const settings = this.settings.current;
       this.scene.setPlacement(settings.placement);
       this.scene.setRanges(settings.pitchRange, settings.volumeRange);
-      this.scene.setOverlayEnabled(settings.showLandmarks);
+      this.scene.setOverlayEnabled(settings.showSkeleton);
 
       this.gestures = new PlacementGestureController(this.ui.surfaces.stage, {
         getPlacement: () => this.settings.current.placement,
@@ -281,6 +297,7 @@ export class App implements TestHookHost {
       onEnterXr: () => void this.enterXr(),
       onExitXr: () => void this.exitXr(),
       onSettingChange: (key, value) => this.settings.update({ [key]: value }),
+      onSettingsPatch: (patch) => this.settings.update(patch),
       onPlacementChange: (patch) =>
         this.settings.update({ placement: { ...this.settings.current.placement, ...patch } }),
     };
@@ -467,7 +484,10 @@ export class App implements TestHookHost {
       await this.audio.start();
       this.audio.setMasterVolume(this.settings.current.masterVolume);
       this.audio.setMuted(this.settings.current.muted);
-      this.audio.setVibrato(this.settings.current.vibrato);
+      this.audio.setVibratoShape(
+        this.settings.current.vibratoRate,
+        this.settings.current.vibratoDepth,
+      );
       this.capabilities.audioRunning = this.audio.running;
       this.ui.setCapabilities(this.capabilities);
       if (this.machine.current === 'ready' || this.machine.current === 'noHands') {
@@ -501,6 +521,11 @@ export class App implements TestHookHost {
     this.gestures?.disable();
     this.settings.flush();
     this.machine.transition(this.audio.running ? 'playing' : 'ready');
+    if (!this.audio.running) {
+      // First thing after placement is always the same question — "now what?" — so answer it
+      // before it is asked.
+      this.ui.notify('Press Start, then raise both hands into view');
+    }
   }
 
   // ------------------------------------------------------------- calibration
@@ -565,12 +590,14 @@ export class App implements TestHookHost {
     if (changed.has('pitchRange') || changed.has('volumeRange')) {
       this.scene?.setRanges(settings.pitchRange, settings.volumeRange);
     }
-    if (changed.has('showLandmarks')) this.scene?.setOverlayEnabled(settings.showLandmarks);
+    if (changed.has('showSkeleton')) this.scene?.setOverlayEnabled(settings.showSkeleton);
     if (changed.has('reducedMotion')) this.scene?.setReducedMotion(settings.reducedMotion);
     if (changed.has('mirrorPreview') || changed.has('facingMode')) this.syncMirroring();
     if (changed.has('masterVolume')) this.audio.setMasterVolume(settings.masterVolume);
     if (changed.has('muted')) this.audio.setMuted(settings.muted);
-    if (changed.has('vibrato')) this.audio.setVibrato(settings.vibrato);
+    if (changed.has('vibratoRate') || changed.has('vibratoDepth')) {
+      this.audio.setVibratoShape(settings.vibratoRate, settings.vibratoDepth);
+    }
     if (changed.has('captureHeight') && this.camera?.status.active) {
       void this.restartCamera();
     }
@@ -717,11 +744,17 @@ export class App implements TestHookHost {
     const settings = this.settings.current;
     const control = this.controller.update(this.trackedHands, settings, now);
 
-    this.driveAudio(control.frequency, control.gain);
+    this.driveAudio(control);
     this.updateStateFromHands(control.handCount);
     this.updateSceneVisuals(scene, settings, control.pitchNormalized, control.volumeNormalized);
     this.updateReadout(control);
     this.updateDiagnostics();
+    if (control.rolesReanchored) {
+      // The safety net needs the best part of a second of evidence before it fires, so this
+      // is rare enough to be worth saying out loud: otherwise the roles appear to move on
+      // their own and the player has no idea why.
+      this.ui.notify('Hands re-matched to the antennas');
+    }
 
     if (this.machine.current === 'calibrating') {
       this.calibration.sample(control.pitchDistance, control.volumeDistance);
@@ -731,10 +764,11 @@ export class App implements TestHookHost {
     scene.render(dt);
   }
 
-  private driveAudio(frequency: number, gain: number): void {
+  private driveAudio(control: Readonly<ControlOutput>): void {
     if (!this.audio.running) return;
-    this.audio.setFrequency(frequency);
-    this.audio.setGain(gain);
+    this.audio.setFrequency(control.frequency);
+    this.audio.setGain(control.gain);
+    this.audio.setVibratoAmount(control.vibratoAmount);
   }
 
   private updateStateFromHands(handCount: number): void {
@@ -763,18 +797,48 @@ export class App implements TestHookHost {
     scene.updateHands(visuals);
     scene.setGlow(pitchAmount, volumeAmount);
 
-    if (!settings.showLandmarks) return;
+    this.updateHandTags(pitchPoint, volumePoint);
+
+    if (!settings.showSkeleton) return;
     const overlay = this.overlayHands;
     overlay.length = 0;
     const pitchId = this.controller.state.pitchHandId;
     const volumeId = this.controller.state.volumeHandId;
-    for (const entry of this.identity.overlayPoints) {
-      overlay.push({
-        points: entry.points,
-        role: entry.id === pitchId ? 'pitch' : entry.id === volumeId ? 'volume' : 'none',
-      });
+    for (let i = 0; i < this.trackedHands.length && i < this.overlayPool.length; i += 1) {
+      const hand = this.trackedHands[i];
+      const entry = this.overlayPool[i];
+      if (!hand || !entry || hand.landmarks.length === 0) continue;
+      entry.points = hand.landmarks;
+      entry.role = hand.id === pitchId ? 'pitch' : hand.id === volumeId ? 'volume' : 'none';
+      entry.visible = hand.visible;
+      overlay.push(entry);
     }
     scene.updateOverlay(overlay);
+  }
+
+  /**
+   * Pin a "Pitch" / "Volume" label to each hand that is driving a control.
+   *
+   * This is the whole answer to "which hand is doing what": rather than asking the player to
+   * infer it from the colours, the instrument says so, on the hand, while they play. If it
+   * has guessed wrong, the mistake is visible immediately and Swap hands fixes it.
+   */
+  private updateHandTags(pitchPoint: Point2 | null, volumePoint: Point2 | null): void {
+    const tags = this.handTags;
+    tags.length = 0;
+    const aspect = this.mapper.transform.aspect || 1;
+    if (pitchPoint) tags.push(this.handTag(0, 'pitch', pitchPoint, aspect));
+    if (volumePoint) tags.push(this.handTag(1, 'volume', volumePoint, aspect));
+    this.ui.setHandTags(tags);
+  }
+
+  private handTag(slot: number, role: 'pitch' | 'volume', point: Point2, aspect: number): HandTag {
+    const tag = this.handTagPool[slot] ?? this.handTagPool[0]!;
+    tag.role = role;
+    // Screen space (origin centre, +y up, one unit = stage height) -> stage fractions.
+    tag.u = clamp01(point.x / aspect + 0.5);
+    tag.v = clamp01(0.5 - point.y);
+    return tag;
   }
 
   private readonly handVisualPool: HandVisual[] = [
@@ -811,6 +875,8 @@ export class App implements TestHookHost {
     r.volumeHandPresent = control.volumePresent;
     r.handCount = control.handCount;
     r.sounding = sounding;
+    r.vibrato = control.vibratoAmount;
+    r.vibratoFollowsHand = settings.vibratoMode === 'hand';
     this.ui.setReadout(r);
   }
 

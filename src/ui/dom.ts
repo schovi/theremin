@@ -60,6 +60,8 @@ const ICON_PATHS = {
   reset: 'M19.4 12a7.4 7.4 0 1 1-2.2-5.2M19.4 4.6V9h-4.4',
   cube: 'M12 3.6 20 8v8l-8 4.4L4 16V8zM4 8l8 4.4M20 8l-8 4.4M12 12.4V20.4',
   close: 'M6.5 6.5l11 11M17.5 6.5l-11 11',
+  // Three dots, drawn as zero-length strokes so they inherit the shared round line cap.
+  dots: 'M6 12h.01M12 12h.01M18 12h.01',
 } as const;
 
 export type IconName = keyof typeof ICON_PATHS;

@@ -13,6 +13,8 @@ interface ThereminE2EHandSpec {
   rotation?: number;
   handedness?: 'Left' | 'Right' | 'Unknown';
   score?: number;
+  /** 0 = flat open hand, 1 = closed fist. */
+  curl?: number;
 }
 
 interface ThereminE2EReadout {
@@ -26,6 +28,8 @@ interface ThereminE2EReadout {
   volumeHandPresent: boolean;
   handCount: number;
   sounding: boolean;
+  vibrato: number;
+  vibratoFollowsHand: boolean;
 }
 
 interface ThereminE2ESettings {

@@ -208,6 +208,10 @@ export function cloneTrackedHand(hand: TrackedHand): TrackedHand {
     middleTip: cloneVector(hand.middleTip),
     wrist: cloneVector(hand.wrist),
     velocity: cloneVector(hand.velocity),
+    // The tracker hands out live references to its own buffers, so a snapshot must copy.
+    landmarks: hand.landmarks.map((point) => ({ x: point.x, y: point.y })),
+    openness: hand.openness,
+    span: hand.span,
     visible: hand.visible,
     timestamp: hand.timestamp,
   };
